@@ -11,6 +11,8 @@
     <string name="sign_out">Sign out</string>
     <string name="account">Account</string>
     <string name="refresh">Sync with SCELE</string>
+    <string name="syncing">Syncing with SCELE…</string>
+    <string name="sync_complete">Sync complete</string>
     <string name="back">Back</string>
     <string name="back_to_courses">Back to courses</string>
     <string name="deadlines">Deadlines</string>
@@ -33,6 +35,8 @@
     <string name="due_at">%1$s · %2$s</string>
     <string name="no_due">No deadline</string>
     <string name="instructions">Instructions</string>
+    <string name="loading_preview">Loading preview…</string>
+    <string name="error_preview">This preview could not be displayed.</string>
     <string name="attachments">Attachments</string>
     <string name="open_in_scele">Open in SCELE</string>
     <string name="open_attachment">Open %1$s in browser</string>
@@ -84,5 +88,6 @@
     <string name="saved_announcements">Could not refresh announcements. Showing saved posts.</string>
     <string name="announcements_partial">Some announcements could not be verified.</string>
     <string name="load_more">Load more</string>
+    <string name="loading_more_announcements">Loading more announcements…</string>
     <string name="error_more_announcements">Could not load older announcements.</string>
 </resources>

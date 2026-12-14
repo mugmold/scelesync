@@ -3,18 +3,19 @@ package app.scelesync.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -75,8 +76,7 @@ private fun RestoreScreen(error: Int?, onRetry: () -> Unit, onSignOut: () -> Uni
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (error == null) {
-            CircularProgressIndicator()
-            Text(stringResource(R.string.restoring))
+            LoadingStatus(R.string.restoring)
         } else {
             Text(stringResource(error), color = MaterialTheme.colorScheme.error)
             Button(onClick = onRetry) { Text(stringResource(R.string.retry)) }
@@ -145,7 +145,17 @@ private fun SignInScreen(state: SceleUiState.SignedOut, onSignIn: (String, Strin
         )
         state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         Button(onClick = submit, enabled = canSubmit, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(if (state.busy) R.string.signing_in else R.string.sign_in))
+            if (state.busy) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LoadingRing(Modifier.size(17.dp))
+                    Text(stringResource(R.string.signing_in))
+                }
+            } else {
+                Text(stringResource(R.string.sign_in))
+            }
         }
     }
 }

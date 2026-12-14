@@ -15,7 +15,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -158,7 +157,7 @@ internal fun AnnouncementsScreen(
                         )
                     }
                     if (state.loadingMoreAnnouncements) {
-                        CircularProgressIndicator()
+                        LoadingStatus(R.string.loading_more_announcements)
                     } else if (state.loadMoreError == null) {
                         TextButton(onClick = onLoadMore, enabled = !state.busy) {
                             Text(stringResource(R.string.load_more))
@@ -249,6 +248,11 @@ private fun AnnouncementStatus(state: SceleUiState.SignedIn) {
         state.busy && state.announcementsSyncedAt == null -> R.string.fetching_announcements
         else -> R.string.no_announcements
     }
+    if (label == R.string.fetching_announcements) {
+        LoadingStatus(label)
+        return
+    }
+
     Text(
         stringResource(label),
         color = if (state.announcementsError != null) MaterialTheme.colorScheme.error

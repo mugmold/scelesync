@@ -2,7 +2,9 @@ package app.scelesync.ui
 
 import android.text.Html
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,11 +29,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -74,6 +76,9 @@ private val DateLabel = DateTimeFormatter.ofPattern("EEE, MMM d, uuuu", Locale.E
 private val TimeLabel = DateTimeFormatter.ofPattern("HH:mm z", Locale.ENGLISH)
 private val SyncLabel = DateTimeFormatter.ofPattern("MMM d, HH:mm z", Locale.ENGLISH)
 private val RetryHintDuration = 20.seconds
+private const val SyncSuccessDurationMs = 800L
+
+private enum class SyncIcon { Refresh, Syncing, Success }
 
 @Composable
 internal fun AssignmentList(
@@ -167,9 +172,27 @@ internal fun SyncHeader(
             showRetryCaption = false
         }
     }
+    var wasSyncing by remember { mutableStateOf(syncing) }
+    var showSuccess by remember { mutableStateOf(false) }
+    val syncJustSucceeded = !syncing && !needsRetry && (wasSyncing || showSuccess)
+
+    LaunchedEffect(syncing, needsRetry) {
+        val completed = wasSyncing && !syncing && !needsRetry
+        wasSyncing = syncing
+        showSuccess = completed
+        if (completed) {
+            delay(SyncSuccessDurationMs)
+            showSuccess = false
+        }
+    }
+
     val colors = MaterialTheme.colorScheme
     val syncBackground by animateColorAsState(
-        if (highlighted) colors.primary.copy(alpha = 0.16f).compositeOver(colors.surface) else colors.surface,
+        if (highlighted) {
+            colors.primary.copy(alpha = 0.16f).compositeOver(colors.surface)
+        } else {
+            colors.surface
+        },
         label = "Sync button background",
     )
     Row(
@@ -188,19 +211,40 @@ internal fun SyncHeader(
                 )
             }
         }
-        Surface(onClick = onRefresh, enabled = !syncing, shape = CircleShape, color = syncBackground) {
+        Surface(
+            onClick = onRefresh,
+            enabled = !syncing,
+            shape = CircleShape,
+            color = if (syncJustSucceeded) colors.surface else syncBackground,
+        ) {
             Row(
                 Modifier.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val tint = if (highlighted) colors.primary else colors.onSurface
-                if (syncing) {
-                    CircularProgressIndicator(
-                        Modifier.size(24.dp).padding(2.dp),
-                        strokeWidth = 2.dp,
-                    )
-                } else {
-                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh), tint = tint)
+                Crossfade(
+                    targetState = when {
+                        syncing -> SyncIcon.Syncing
+                        syncJustSucceeded -> SyncIcon.Success
+                        else -> SyncIcon.Refresh
+                    },
+                    modifier = Modifier.size(24.dp),
+                    animationSpec = tween(180),
+                    label = "sync icon",
+                ) { icon ->
+                    when (icon) {
+                        SyncIcon.Syncing -> LoadingRing(Modifier.size(24.dp), label = stringResource(R.string.syncing))
+                        SyncIcon.Success -> Icon(
+                            Icons.Default.Check,
+                            contentDescription = stringResource(R.string.sync_complete),
+                            tint = colors.primary,
+                        )
+                        SyncIcon.Refresh -> Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.refresh),
+                            tint = tint,
+                        )
+                    }
                 }
                 AnimatedVisibility(
                     visible = showRetryCaption,
@@ -258,6 +302,12 @@ internal fun FeedStatus(
         state.busy && state.syncedAt == null -> loadingLabel
         else -> emptyLabel
     } ?: return
+
+    if (message == loadingLabel) {
+        LoadingStatus(loadingLabel)
+        return
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             stringResource(message),
