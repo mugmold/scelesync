@@ -1,0 +1,149 @@
+package app.scelesync.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import app.scelesync.R
+import app.scelesync.SceleUiState
+
+@Composable
+internal fun SceleScreen(
+    state: SceleUiState,
+    onSignIn: (String, String) -> Unit,
+    onRefresh: () -> Unit,
+    onRefreshAnnouncements: () -> Unit,
+    onLoadMoreAnnouncements: () -> Unit,
+    onRetryRestore: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(
+            Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            when (state) {
+                is SceleUiState.Restoring -> RestoreScreen(state.error, onRetryRestore, onSignOut)
+                is SceleUiState.SignedOut -> SignInScreen(state, onSignIn)
+                is SceleUiState.SignedIn -> SignedInScreen(
+                    state, onRefresh, onRefreshAnnouncements, onLoadMoreAnnouncements, onSignOut,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestoreScreen(error: Int?, onRetry: () -> Unit, onSignOut: () -> Unit) {
+    Column(
+        modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()
+            .verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        if (error == null) {
+            CircularProgressIndicator()
+            Text(stringResource(R.string.restoring))
+        } else {
+            Text(stringResource(error), color = MaterialTheme.colorScheme.error)
+            Button(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+            TextButton(onClick = onSignOut) { Text(stringResource(R.string.sign_out)) }
+        }
+    }
+}
+
+@Composable
+private fun SignInScreen(state: SceleUiState.SignedOut, onSignIn: (String, String) -> Unit) {
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val canSubmit = !state.busy && username.isNotBlank() && password.isNotEmpty()
+    val submit = {
+        if (canSubmit) {
+            focus.clearFocus()
+            onSignIn(username, password)
+            password = ""
+        }
+    }
+
+    Column(
+        modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth()
+            .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            stringResource(R.string.app_name),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            stringResource(R.string.sign_in),
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.headlineLarge,
+        )
+        Text(
+            stringResource(R.string.sign_in_hint),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = username,
+            onValueChange = { username = it },
+            label = { Text(stringResource(R.string.username)) },
+            enabled = !state.busy,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Ascii,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Next,
+            ),
+            keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Down) }),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text(stringResource(R.string.password)) },
+            visualTransformation = PasswordVisualTransformation(),
+            enabled = !state.busy,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+        Button(onClick = submit, enabled = canSubmit, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(if (state.busy) R.string.signing_in else R.string.sign_in))
+        }
+    }
+}

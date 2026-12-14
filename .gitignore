@@ -1,5 +1,6 @@
 /.gradle/
 /.idea/
+/.kotlin/
 /.temp/
 /.vscode/
 **/build/
@@ -7,3 +8,4 @@
 *.iml
 *.jks
 *.keystore
+*.p12

@@ -1,0 +1,78 @@
+package app.scelesync.data
+
+import java.time.Instant
+
+internal const val ANNOUNCEMENT_PAGE_SIZE = 20
+
+internal data class Announcement(
+    val id: Long,
+    val title: String,
+    val publishedAt: Instant?,
+    val contentHtml: String,
+    val attachments: List<AssignmentAttachment>,
+) {
+    val webUrl: String get() = "$SCELE_URL/mod/forum/discuss.php?d=$id"
+}
+
+internal data class SiteNewsForum(val id: Long, val total: Int?)
+
+internal data class AnnouncementPage(
+    val items: List<Announcement>,
+    val inaccessibleIds: Set<Long>,
+    val partial: Boolean,
+    val hasMore: Boolean,
+)
+
+internal data class AnnouncementArchive(
+    val items: List<Announcement> = emptyList(),
+    val forum: SiteNewsForum? = null,
+    val firstPageIds: List<Long> = emptyList(),
+    val nextPage: Int? = null,
+    val partial: Boolean = false,
+    val firstPageHasMore: Boolean = false,
+    val firstPagePartial: Boolean = false,
+) {
+    fun refresh(currentForum: SiteNewsForum, firstPage: AnnouncementPage): AnnouncementArchive {
+        val currentIds = firstPage.items.map(Announcement::id)
+        val latestItems = firstPage.mergeWith(emptyList())
+        if (forum == currentForum && firstPageIds == currentIds && firstPageHasMore == firstPage.hasMore &&
+            firstPagePartial == firstPage.partial && firstPageOnly().items == latestItems
+        ) return this
+
+        return AnnouncementArchive(
+            items = latestItems,
+            forum = currentForum,
+            firstPageIds = currentIds,
+            nextPage = 1.takeIf { firstPage.hasMore },
+            partial = firstPage.partial,
+            firstPageHasMore = firstPage.hasMore,
+            firstPagePartial = firstPage.partial,
+        )
+    }
+
+    fun append(page: AnnouncementPage): AnnouncementArchive {
+        val pageNumber = nextPage ?: return this
+        val repeatedFirstPage = page.hasMore && page.items.isNotEmpty() &&
+            page.items.map(Announcement::id) == firstPageIds
+        return copy(
+            items = page.mergeWith(items),
+            nextPage = if (page.hasMore && !repeatedFirstPage) pageNumber + 1 else null,
+            partial = partial || page.partial || repeatedFirstPage,
+        )
+    }
+
+    fun firstPageOnly(): AnnouncementArchive {
+        if (forum == null) return copy(items = items.take(ANNOUNCEMENT_PAGE_SIZE))
+        val initialIds = firstPageIds.toHashSet()
+        return copy(
+            items = items.filter { it.id in initialIds },
+            nextPage = 1.takeIf { firstPageHasMore },
+            partial = firstPagePartial,
+        )
+    }
+}
+
+private fun AnnouncementPage.mergeWith(previous: List<Announcement>): List<Announcement> =
+    (items + previous).distinctBy(Announcement::id)
+        .filterNot { it.id in inaccessibleIds }
+        .sortedWith(compareByDescending<Announcement> { it.publishedAt }.thenByDescending { it.id })
