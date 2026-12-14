@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
+import app.scelesync.data.PreviewImageLoader
 
 @Composable
 internal fun SceleScreen(
@@ -46,6 +47,7 @@ internal fun SceleScreen(
     onRefresh: () -> Unit,
     onRefreshAnnouncements: () -> Unit,
     onLoadMoreAnnouncements: () -> Unit,
+    loadPreviewImage: PreviewImageLoader,
     onRetryRestore: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -58,7 +60,7 @@ internal fun SceleScreen(
                 is SceleUiState.Restoring -> RestoreScreen(state.error, onRetryRestore, onSignOut)
                 is SceleUiState.SignedOut -> SignInScreen(state, onSignIn)
                 is SceleUiState.SignedIn -> SignedInScreen(
-                    state, onRefresh, onRefreshAnnouncements, onLoadMoreAnnouncements, onSignOut,
+                    state, onRefresh, onRefreshAnnouncements, onLoadMoreAnnouncements, loadPreviewImage, onSignOut,
                 )
             }
         }

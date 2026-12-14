@@ -13,12 +13,41 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SceleClientTest {
+    @Test
+    fun sendsTheMoodleTokenOnlyToTheSceleFileService() = runBlocking {
+        val image = byteArrayOf(1, 2, 3)
+        val requests = mutableListOf<String>()
+        val client = SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request.url.toString()
+
+            val payload = if (request.url.encodedPath.startsWith("/webservice/")) {
+                """{"errorcode":"requireloginerror"}""".toResponseBody("application/json".toMediaType())
+            } else {
+                image.toResponseBody("image/png".toMediaType())
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(payload).build()
+        })
+
+        val file = "$SCELE_URL/pluginfile.php/5/intro/figure.png"
+        val external = "https://example.com/figure.png?token=public-link"
+        assertArrayEquals(image, client.previewImage("session-token", file)?.bytes)
+        assertArrayEquals(image, client.previewImage("session-token", external)?.bytes)
+        assertNull(client.previewImage("session-token", "file:///data/figure.png"))
+        assertEquals(
+            listOf("$SCELE_URL/webservice/pluginfile.php/5/intro/figure.png?token=session-token", file, external),
+            requests,
+        )
+    }
+
     @Test
     fun signsInAndReadsProfileUsingMoodleForms() = runBlocking {
         val client = client { path, form ->

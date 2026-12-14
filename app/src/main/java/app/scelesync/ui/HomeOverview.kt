@@ -40,6 +40,7 @@ import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.Announcement
 import app.scelesync.data.Assignment
+import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
 import app.scelesync.data.recentDeadlinePreview
 import java.time.Instant
@@ -174,7 +175,7 @@ private val SceleUiState.SignedIn.showAnnouncementStatus: Boolean
         busy && announcementsSyncedAt == null
 
 @Composable
-internal fun AnnouncementDetail(announcement: Announcement, onBack: () -> Unit) {
+internal fun AnnouncementDetail(announcement: Announcement, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit) {
     val title = remember(announcement.title) { announcement.title.sceleText() }
     val uriHandler = LocalUriHandler.current
     var linkFailed by remember { mutableStateOf(false) }
@@ -199,7 +200,7 @@ internal fun AnnouncementDetail(announcement: Announcement, onBack: () -> Unit) 
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             PublicationDate(announcement.publishedAt)
             if (announcement.contentHtml.isNotBlank()) {
-                AssignmentText(announcement.contentHtml, announcement.webUrl, openLink)
+                MoodlePreview(announcement.contentHtml, announcement.webUrl, loadPreviewImage, openLink)
             }
             if (announcement.attachments.isNotEmpty()) {
                 Text(stringResource(R.string.attachments), Modifier.semantics { heading() })

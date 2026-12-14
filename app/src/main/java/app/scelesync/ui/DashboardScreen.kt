@@ -53,6 +53,7 @@ import app.scelesync.data.AssignmentFilters
 import app.scelesync.data.AssignmentSort
 import app.scelesync.data.Course
 import app.scelesync.data.DateRange
+import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.filterAndSort
 import java.time.Instant
 import kotlinx.coroutines.delay
@@ -71,6 +72,7 @@ internal fun SignedInScreen(
     onRefresh: () -> Unit,
     onRefreshAnnouncements: () -> Unit,
     onLoadMoreAnnouncements: () -> Unit,
+    loadPreviewImage: PreviewImageLoader,
     onSignOut: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(DashboardTab.HOME) }
@@ -126,9 +128,9 @@ internal fun SignedInScreen(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
                     if (announcement != null) {
-                        key(announcement.id) { AnnouncementDetail(announcement, onBack) }
+                        key(announcement.id) { AnnouncementDetail(announcement, loadPreviewImage, onBack) }
                     } else if (picked != null) {
-                        key(picked.id) { AssignmentDetail(picked, onBack) }
+                        key(picked.id) { AssignmentDetail(picked, loadPreviewImage, onBack) }
                     }
                 }
             }
@@ -263,7 +265,7 @@ internal fun SignedInScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             } else {
-                                key(picked.id) { AssignmentDetail(picked, onBack) }
+                                key(picked.id) { AssignmentDetail(picked, loadPreviewImage, onBack) }
                             }
                         }
                     }

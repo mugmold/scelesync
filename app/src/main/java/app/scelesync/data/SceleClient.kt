@@ -22,6 +22,7 @@ import okhttp3.EventListener
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -36,12 +37,17 @@ private const val LOGIN_OPERATION = "login"
 private const val MIN_REQUEST_GAP_MS = 350L
 private const val DEFAULT_RETRY_DELAY_SECONDS = 60L
 private const val READ_RETRY_DELAY_MS = 1200L
+private const val MAX_PREVIEW_IMAGE_BYTES = 4L * 1024 * 1024
+private val PreviewImageTypes = setOf("image/avif", "image/gif", "image/jpeg", "image/png", "image/webp")
 
 internal data class Account(val id: Long, val name: String)
 
 internal data class Course(val id: Long, val title: String, val code: String)
 
 internal data class AssignmentAttachment(val name: String, val url: String?)
+
+internal class PreviewImage(val contentType: String, val bytes: ByteArray)
+internal typealias PreviewImageLoader = suspend (String) -> PreviewImage?
 
 internal data class Assignment(
     val id: Long,
@@ -88,6 +94,12 @@ internal class SceleClient(
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(25, TimeUnit.SECONDS)
         .eventListenerFactory { call -> call.request().tag(RequestProgress::class.java) ?: EventListener.NONE }
+        .build()
+    private val imageClient = client.newBuilder()
+        .callTimeout(6, TimeUnit.SECONDS)
+        .build()
+    private val publicImageClient = imageClient.newBuilder()
+        .followRedirects(true)
         .build()
 
     suspend fun signIn(username: String, password: String): String = network {
@@ -189,6 +201,55 @@ internal class SceleClient(
         )
     }
 
+    suspend fun previewImage(token: String, rawUrl: String): PreviewImage? = withContext(Dispatchers.IO) {
+        val url = rawUrl.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
+            ?: return@withContext null
+        val pluginImage = scelePluginImageUrl(rawUrl)
+        val authenticatedUrl = pluginImage?.newBuilder()
+            ?.encodedPath("/webservice${pluginImage.encodedPath}")
+            ?.query(null)
+            ?.addQueryParameter("token", token)
+            ?.build()
+        val publicUrl = if (pluginImage == null) url else url.newBuilder().query(null).build()
+
+        requestLock.withLock {
+            val onScele = url.host == baseUrl.host
+            if (onScele && retryNotBefore?.isAfter(now()) == true) return@withLock null
+
+            try {
+                authenticatedUrl?.let { downloadPreviewImage(imageClient, it, onScele) }
+                    ?: downloadPreviewImage(publicImageClient, publicUrl, onScele)
+            } catch (_: IOException) {
+                null
+            } catch (_: SceleException) {
+                null
+            }
+        }
+    }
+
+    private suspend fun downloadPreviewImage(http: OkHttpClient, url: HttpUrl, onScele: Boolean): PreviewImage? {
+        waitForRequestGap()
+        lastRequest = TimeSource.Monotonic.markNow()
+        val request = Request.Builder().url(url).header("Accept", "image/*").build()
+
+        return http.newCall(request).execute().use { response ->
+            if (onScele) {
+                when (response.code) {
+                    429 -> startCooldown(response.header("Retry-After"), SceleFailure.RATE_LIMITED)
+                    503 -> startCooldown(response.header("Retry-After"), SceleFailure.SERVICE_BUSY)
+                }
+            }
+            if (!response.isSuccessful) return null
+
+            val body = response.body
+            val contentType = body.contentType()?.let { "${it.type}/${it.subtype}" }
+            if (contentType !in PreviewImageTypes || body.contentLength() > MAX_PREVIEW_IMAGE_BYTES) return null
+            if (body.source().request(MAX_PREVIEW_IMAGE_BYTES + 1)) return null
+
+            PreviewImage(requireNotNull(contentType), body.bytes())
+        }
+    }
+
     private fun List<JSONObject>.idsFor(item: String): Set<Long> = mapNotNullTo(HashSet()) { warning ->
         warning.optLong("itemid").takeIf { it > 0 && warning.optString("item") == item }
     }
@@ -244,11 +305,7 @@ internal class SceleClient(
 
     private suspend fun request(operation: String, url: HttpUrl, form: FormBody): Any = requestLock.withLock {
         if (retryNotBefore?.isAfter(now()) == true) throw SceleException(cooldownFailure)
-
-        lastRequest?.let { sentAt ->
-            val remaining = MIN_REQUEST_GAP_MS - sentAt.elapsedNow().inWholeMilliseconds
-            if (remaining > 0) delay(remaining)
-        }
+        waitForRequestGap()
 
         val progress = RequestProgress()
         try {
@@ -261,6 +318,12 @@ internal class SceleClient(
             diagnostic?.invoke("$operation retrying on a fresh connection")
             executeRequest(operation, url, form, RequestProgress())
         }
+    }
+
+    private suspend fun waitForRequestGap() {
+        val elapsed = lastRequest?.elapsedNow()?.inWholeMilliseconds ?: return
+        val remaining = MIN_REQUEST_GAP_MS - elapsed
+        if (remaining > 0) delay(remaining)
     }
 
     private fun executeRequest(operation: String, url: HttpUrl, form: FormBody, progress: RequestProgress): Any {

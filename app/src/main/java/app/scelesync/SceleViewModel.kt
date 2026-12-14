@@ -9,6 +9,7 @@ import app.scelesync.data.Course
 import app.scelesync.data.DashboardCache
 import app.scelesync.data.DashboardSnapshot
 import app.scelesync.data.LocalStorageException
+import app.scelesync.data.PreviewImage
 import app.scelesync.data.SceleClient
 import app.scelesync.data.SceleException
 import app.scelesync.data.SceleFailure
@@ -55,7 +56,7 @@ internal class SceleViewModel(
 
     private val mutableState = MutableStateFlow<SceleUiState>(SceleUiState.Restoring())
     val state = mutableState.asStateFlow()
-    private var session: Session? = null
+    @Volatile private var session: Session? = null
 
     init {
         restore()
@@ -112,6 +113,11 @@ internal class SceleViewModel(
                 saved
             }
         }
+    }
+
+    suspend fun loadPreviewImage(url: String): PreviewImage? {
+        val active = session ?: return null
+        return client.previewImage(active.token, url).takeIf { session === active }
     }
 
     fun loadMoreAnnouncements() {

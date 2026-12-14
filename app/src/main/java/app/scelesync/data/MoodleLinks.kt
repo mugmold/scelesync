@@ -1,8 +1,16 @@
 package app.scelesync.data
 
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal const val SCELE_URL = "https://scele.cs.ui.ac.id"
+private val SceleOrigin = SCELE_URL.toHttpUrl()
+
+internal fun scelePluginImageUrl(raw: String): HttpUrl? = raw.toHttpUrlOrNull()?.takeIf { url ->
+    url.scheme == SceleOrigin.scheme && url.host == SceleOrigin.host && url.port == SceleOrigin.port &&
+        url.username.isEmpty() && url.password.isEmpty() && url.encodedPath.startsWith("/pluginfile.php/")
+}
 
 internal fun moodleBrowserUrl(raw: String, pageUrl: String): String? {
     val base = pageUrl.toHttpUrlOrNull() ?: return null

@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.Assignment
+import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
 import java.time.Instant
 import java.time.ZonedDateTime
@@ -343,7 +344,7 @@ internal fun AssignmentRow(
 }
 
 @Composable
-internal fun AssignmentDetail(assignment: Assignment, onBack: () -> Unit) {
+internal fun AssignmentDetail(assignment: Assignment, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit) {
     val title = remember(assignment.title) { assignment.title.sceleText() }
     val course = remember(assignment.course) { assignment.course.title.sceleText() }
     val uriHandler = LocalUriHandler.current
@@ -391,7 +392,7 @@ internal fun AssignmentDetail(assignment: Assignment, onBack: () -> Unit) {
             DuePanel(assignment.dueAt)
             if (assignment.instructionsHtml.isNotBlank()) {
                 DetailSection(stringResource(R.string.instructions)) {
-                    AssignmentText(assignment.instructionsHtml, assignment.webUrl, openInBrowser)
+                    MoodlePreview(assignment.instructionsHtml, assignment.webUrl, loadPreviewImage, openInBrowser)
                 }
             }
             if (assignment.attachments.isNotEmpty()) {

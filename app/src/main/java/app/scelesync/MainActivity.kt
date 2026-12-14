@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
                         onRefresh = model::refresh,
                         onRefreshAnnouncements = model::refreshAnnouncements,
                         onLoadMoreAnnouncements = model::loadMoreAnnouncements,
+                        loadPreviewImage = model::loadPreviewImage,
                         onRetryRestore = model::retryRestore,
                         onSignOut = model::signOut,
                     )
