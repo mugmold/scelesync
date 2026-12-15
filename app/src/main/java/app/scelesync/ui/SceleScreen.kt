@@ -46,9 +46,12 @@ internal fun SceleScreen(
     state: SceleUiState,
     onSignIn: (String, String) -> Unit,
     onRefresh: () -> Unit,
+    onRefreshCourseOutline: (Long) -> Unit,
     onRefreshAnnouncements: () -> Unit,
     onLoadMoreAnnouncements: () -> Unit,
     loadPreviewImage: PreviewImageLoader,
+    savedCourseReading: CourseReadingLoader,
+    fetchCourseReading: CourseReadingLoader,
     onRetryRestore: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -61,7 +64,15 @@ internal fun SceleScreen(
                 is SceleUiState.Restoring -> RestoreScreen(state.error, onRetryRestore, onSignOut)
                 is SceleUiState.SignedOut -> SignInScreen(state, onSignIn)
                 is SceleUiState.SignedIn -> SignedInScreen(
-                    state, onRefresh, onRefreshAnnouncements, onLoadMoreAnnouncements, loadPreviewImage, onSignOut,
+                    state = state,
+                    onRefresh = onRefresh,
+                    onRefreshCourseOutline = onRefreshCourseOutline,
+                    onRefreshAnnouncements = onRefreshAnnouncements,
+                    onLoadMoreAnnouncements = onLoadMoreAnnouncements,
+                    loadPreviewImage = loadPreviewImage,
+                    savedCourseReading = savedCourseReading,
+                    fetchCourseReading = fetchCourseReading,
+                    onSignOut = onSignOut,
                 )
             }
         }

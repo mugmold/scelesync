@@ -1,0 +1,527 @@
+package app.scelesync.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.scelesync.R
+import app.scelesync.data.AssignmentAttachment
+import app.scelesync.data.Course
+import app.scelesync.data.CourseActivity
+import app.scelesync.data.CourseReadRequest
+import app.scelesync.data.CourseReading
+import app.scelesync.data.ForumDiscussion
+import app.scelesync.data.ForumPost
+import app.scelesync.data.PreviewImageLoader
+import app.scelesync.data.SceleException
+import app.scelesync.data.SceleFailure
+import app.scelesync.data.forumModuleUrl
+import app.scelesync.data.forumThreadUrl
+import java.time.Instant
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+
+internal typealias CourseReadingLoader = suspend (CourseReadRequest) -> CourseReading?
+
+private const val DescriptionPreviewLength = 280
+
+@Composable
+internal fun CourseForumScreen(
+    course: Course,
+    activity: CourseActivity,
+    loadImage: PreviewImageLoader,
+    savedReading: CourseReadingLoader,
+    fetchReading: CourseReadingLoader,
+    onBack: () -> Unit,
+) {
+    val request = remember(course.id, activity.id) { CourseReadRequest.Forum(course.id, activity.id) }
+    var discussionId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var discussionSubject by rememberSaveable { mutableStateOf("") }
+    var showDescription by rememberSaveable { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var page by remember { mutableIntStateOf(0) }
+    var requestPending by remember { mutableStateOf(true) }
+    var loaded by remember { mutableStateOf<CourseReading.Forum?>(null) }
+    var error by remember { mutableStateOf<Int?>(null) }
+    var retryHintAt by remember { mutableStateOf<TimeMark?>(null) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(request, page, refresh) {
+        requestPending = true
+        error = null
+        if (page == 0 && loaded == null) {
+            loaded = (savedReading(request) as? CourseReading.Forum)?.firstPageOnly()
+        }
+        val (incoming, failure) = loadReading(fetchReading, request.copy(page = page, forumId = loaded?.forumId))
+        val incomingPage = incoming as? CourseReading.Forum
+        if (incomingPage != null) {
+            val previous = loaded
+            loaded = if (page == 0 || previous == null) incomingPage else previous.append(incomingPage)
+        } else if (failure == R.string.error_access) {
+            loaded = null
+        }
+        error = failure
+        retryHintAt = if (failure != null || loaded?.partial == true) TimeSource.Monotonic.markNow() else null
+        requestPending = false
+    }
+
+    val selected = discussionId
+    val forum = loaded
+    val forumUrl = activity.webUrl ?: forumModuleUrl(activity.id)
+    val description = forum?.description?.ifBlank { activity.description } ?: activity.description
+    val viewingThread = selected != null && forum != null
+    val (open, linkFailed) = rememberReadingBrowser()
+
+    BackHandler(enabled = viewingThread || showDescription) {
+        if (viewingThread) discussionId = null else showDescription = false
+    }
+    if (viewingThread) {
+        val threadRequest = CourseReadRequest.Thread(course.id, activity.id, selected, forum.forumId)
+        key(selected) {
+            ForumThreadScreen(
+                subject = discussionSubject,
+                request = threadRequest,
+                loadImage = loadImage,
+                savedReading = savedReading,
+                fetchReading = fetchReading,
+                onBack = { discussionId = null },
+            )
+        }
+        return
+    }
+    if (showDescription) {
+        ForumDescriptionScreen(description, forumUrl, loadImage, open, linkFailed) { showDescription = false }
+        return
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        ReaderHeader(
+            title = activity.title,
+            onBack = onBack,
+            refreshing = requestPending,
+            retryHintAt = retryHintAt,
+            refreshLabel = R.string.refresh_forum,
+            onRefresh = {
+                page = 0
+                refresh++
+            },
+        )
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item("forum-overview") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (description.isNotBlank()) {
+                        ForumDescriptionSummary(description, onOpen = { showDescription = true })
+                    }
+                    ReaderActions { BrowserButton(forumUrl, open) }
+                    if (linkFailed) ReaderMessage(R.string.error_open_link)
+                    ReadingAttachments(forum?.files.orEmpty(), open)
+                    Text(
+                        stringResource(R.string.discussions),
+                        Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            }
+            if (error != null) item("error") { ReaderMessage(requireNotNull(error)) }
+            if (forum?.partial == true) item("partial") { ReaderMessage(R.string.error_service) }
+            if (!requestPending && error == null && forum?.discussions.isNullOrEmpty()) {
+                item("empty") { ReaderMessage(R.string.no_discussions) }
+            }
+            items(forum?.discussions.orEmpty(), key = ForumDiscussion::id) { discussion ->
+                Surface(
+                    onClick = {
+                        discussionSubject = discussion.subject
+                        discussionId = discussion.id
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(discussion.subject.sceleText(), style = MaterialTheme.typography.titleMedium)
+                        PostByline(discussion.author, discussion.createdAt)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                pluralStringResource(R.plurals.forum_replies, discussion.replyCount, discussion.replyCount),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            if (discussion.pinned) Text(stringResource(R.string.forum_pinned), style = MaterialTheme.typography.labelMedium)
+                            if (discussion.locked) Text(stringResource(R.string.forum_closed), style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+            if (requestPending) {
+                item("loading") { LoadingStatus(R.string.fetching_discussions) }
+            } else if (forum?.hasMore == true && error != R.string.error_access) {
+                item("more") {
+                    ReaderActions {
+                        OutlinedButton(onClick = { if (error == null) page++ else refresh++ }) {
+                            Text(stringResource(R.string.load_more))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForumDescriptionSummary(description: String, onOpen: () -> Unit) {
+    val summary = remember(description) { description.sceleText().descriptionExcerpt() }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                stringResource(R.string.forum_description),
+                Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (summary.isNotBlank()) {
+                Text(summary, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            }
+            TextButton(onClick = onOpen, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(stringResource(R.string.read_more))
+            }
+        }
+    }
+}
+
+private fun String.descriptionExcerpt(): String = if (length <= DescriptionPreviewLength) this
+else take(DescriptionPreviewLength).substringBeforeLast(' ') + "…"
+
+@Composable
+private fun ForumDescriptionScreen(
+    description: String,
+    forumUrl: String,
+    loadImage: PreviewImageLoader,
+    open: (String) -> Unit,
+    linkFailed: Boolean,
+    onBack: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        ReaderHeader(stringResource(R.string.forum_description), onBack)
+        LazyColumn(
+            contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item { MoodlePreview(description, forumUrl, loadImage, open, allowProfileLinks = false) }
+            item {
+                ReaderActions { BrowserButton(forumUrl, open) }
+                if (linkFailed) ReaderMessage(R.string.error_open_link)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForumThreadScreen(
+    subject: String,
+    request: CourseReadRequest.Thread,
+    loadImage: PreviewImageLoader,
+    savedReading: CourseReadingLoader,
+    fetchReading: CourseReadingLoader,
+    onBack: () -> Unit,
+) {
+    val (reading, pending, error, retryHintAt, refresh) = rememberSingleReading(request, savedReading, fetchReading)
+    val thread = reading as? CourseReading.Thread
+    val posts = thread?.posts.orEmpty()
+    val byId = remember(posts) { posts.associateBy(ForumPost::id) }
+    val original = remember(posts) { posts.firstOrNull { it.parentId == null } }
+    val hasStatus = pending || error != null || thread?.partial == true || posts.isEmpty()
+    var showOriginalBody by rememberSaveable(request.discussionId) { mutableStateOf(false) }
+    val url = forumThreadUrl(request.discussionId)
+    val (open, linkFailed) = rememberReadingBrowser()
+    Column(Modifier.fillMaxSize()) {
+        ReaderHeader(
+            title = subject,
+            onBack = onBack,
+            refreshing = pending,
+            retryHintAt = retryHintAt,
+            refreshLabel = R.string.refresh_discussion,
+            onRefresh = refresh,
+        )
+        LazyColumn(
+            contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (hasStatus || original == null) {
+                item("status") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (original == null) ReaderActions { BrowserButton(url, open) }
+                        if (linkFailed && original == null) ReaderMessage(R.string.error_open_link)
+                        if (pending) LoadingStatus(R.string.fetching_posts)
+                        if (error != null) ReaderMessage(error)
+                        if (thread?.partial == true) ReaderMessage(R.string.error_service)
+                        if (thread != null && posts.isEmpty()) ReaderMessage(R.string.no_forum_posts)
+                    }
+                }
+            }
+            items(posts, key = ForumPost::id) { post ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PostByline(post.author, post.createdAt)
+                        val parent = byId[post.parentId]
+                        if (parent != null) {
+                            ReaderMessage(stringResource(R.string.reply_to_author, parent.author ?: stringResource(R.string.unknown_author)))
+                        } else if (post.parentId == null) {
+                            ReaderMessage(R.string.original_post)
+                        }
+                        if (post.privateReply) ReaderMessage(R.string.private_reply)
+                        if (post.modifiedAt != null && post.createdAt != null && post.modifiedAt > post.createdAt) {
+                            ReaderMessage(stringResource(R.string.post_edited, localDeadline(post.modifiedAt)))
+                        }
+                        if (post.subject.isNotBlank() && post.subject.sceleText() != subject.sceleText()) {
+                            Text(post.subject.sceleText(), style = MaterialTheme.typography.titleMedium)
+                        }
+                        val isOriginal = post.id == original?.id
+                        if (post.deleted) {
+                            ReaderMessage(R.string.post_deleted)
+                        } else if (post.html.isNotBlank()) {
+                            val plain = remember(post.html) { if (isOriginal) post.html.sceleText() else "" }
+                            val collapsible = plain.length > DescriptionPreviewLength
+                            if (collapsible && !showOriginalBody) {
+                                Text(
+                                    plain.descriptionExcerpt(),
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else {
+                                MoodlePreview(post.html, url, loadImage, open, allowProfileLinks = false)
+                            }
+                            if (collapsible) {
+                                TextButton(
+                                    onClick = { showOriginalBody = !showOriginalBody },
+                                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                                ) {
+                                    Text(stringResource(if (showOriginalBody) R.string.show_less else R.string.read_more))
+                                }
+                            }
+                        }
+                        if (isOriginal) {
+                            ReaderActions { BrowserButton(url, open) }
+                            if (linkFailed) ReaderMessage(R.string.error_open_link)
+                        }
+                        ReadingAttachments(post.files, open)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CoursePageScreen(
+    course: Course,
+    activity: CourseActivity,
+    loadImage: PreviewImageLoader,
+    savedReading: CourseReadingLoader,
+    fetchReading: CourseReadingLoader,
+    onBack: () -> Unit,
+) {
+    val request = CourseReadRequest.Page(course.id, activity.id)
+    val (content, pending, error, retryHintAt, refresh) = rememberSingleReading(request, savedReading, fetchReading)
+    val page = content as? CourseReading.Page
+    val url = activity.webUrl
+    val (open, linkFailed) = rememberReadingBrowser()
+    Column(Modifier.fillMaxSize()) {
+        ReaderHeader(
+            title = activity.title,
+            onBack = onBack,
+            refreshing = pending,
+            retryHintAt = retryHintAt,
+            refreshLabel = R.string.refresh_page,
+            onRefresh = refresh,
+        )
+        LazyColumn(
+            contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (pending) item("loading") { LoadingStatus(R.string.fetching_page) }
+            if (error != null) item("error") { ReaderMessage(error) }
+            val html = page?.html?.ifBlank { activity.description } ?: activity.description
+            if (html.isNotBlank() && url != null) item("page") { MoodlePreview(html, url, loadImage, open) }
+            if (!pending && error == null && html.isBlank()) item("empty") { ReaderMessage(R.string.empty_page) }
+            item("files") { ReadingAttachments(page?.files ?: activity.files, open) }
+            if (url != null) item("browser") {
+                ReaderActions { BrowserButton(url, open) }
+                if (linkFailed) ReaderMessage(R.string.error_open_link)
+            }
+        }
+    }
+}
+
+private data class ReadingUi(
+    val reading: CourseReading?,
+    val pending: Boolean,
+    val error: Int?,
+    val retryHintAt: TimeMark?,
+    val refresh: () -> Unit,
+)
+
+@Composable
+private fun rememberSingleReading(
+    request: CourseReadRequest,
+    savedReading: CourseReadingLoader,
+    fetchReading: CourseReadingLoader,
+): ReadingUi {
+    var refresh by remember(request) { mutableIntStateOf(0) }
+    var cached by remember(request) { mutableStateOf<CourseReading?>(null) }
+    var error by remember(request) { mutableStateOf<Int?>(null) }
+    var pending by remember(request) { mutableStateOf(true) }
+    var retryHintAt by remember(request) { mutableStateOf<TimeMark?>(null) }
+    LaunchedEffect(request, refresh) {
+        pending = true
+        error = null
+        if (cached == null) cached = savedReading(request)
+        val (incoming, failure) = loadReading(fetchReading, request)
+        if (incoming != null || failure == R.string.error_access) cached = incoming
+        error = failure
+        val partial = (incoming as? CourseReading.Thread)?.partial == true
+        retryHintAt = if (failure != null || partial) TimeSource.Monotonic.markNow() else null
+        pending = false
+    }
+    return ReadingUi(cached, pending, error, retryHintAt) { refresh++ }
+}
+
+private suspend fun loadReading(
+    loader: CourseReadingLoader,
+    request: CourseReadRequest,
+): Pair<CourseReading?, Int?> = try {
+    loader(request) to null
+} catch (error: SceleException) {
+    null to if (error.failure == SceleFailure.ACCESS_DENIED) R.string.error_access else R.string.error_service
+}
+
+@Composable
+private fun ReaderHeader(
+    title: String,
+    onBack: () -> Unit,
+    refreshing: Boolean = false,
+    retryHintAt: TimeMark? = null,
+    refreshLabel: Int = R.string.refresh,
+    onRefresh: (() -> Unit)? = null,
+) {
+    Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+        }
+        Text(title.sceleText(), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        if (onRefresh != null) {
+            SyncButton(
+                syncing = refreshing,
+                needsRetry = retryHintAt != null,
+                retryHintAt = retryHintAt,
+                onRefresh = onRefresh,
+                refreshLabel = refreshLabel,
+            )
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+private fun PostByline(author: String?, published: Instant?) {
+    Text(
+        author?.sceleText()?.ifBlank { null } ?: stringResource(R.string.unknown_author),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (published != null) ReaderMessage(localDeadline(published))
+}
+
+@Composable
+private fun ReaderMessage(label: Int) = ReaderMessage(stringResource(label))
+
+@Composable
+private fun ReaderMessage(message: String) {
+    Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun ReadingAttachments(files: List<AssignmentAttachment>, open: (String) -> Unit) {
+    if (files.isEmpty()) return
+    Column {
+        Text(stringResource(R.string.attachments), style = MaterialTheme.typography.labelLarge)
+        files.forEach { file ->
+            val url = file.url
+            if (url == null) Text(file.name)
+            else TextButton(onClick = { open(url) }) { Text(file.name) }
+        }
+    }
+}
+
+@Composable
+private fun rememberReadingBrowser(): Pair<(String) -> Unit, Boolean> {
+    val uriHandler = LocalUriHandler.current
+    var linkFailed by remember { mutableStateOf(false) }
+    val open: (String) -> Unit = { url ->
+        linkFailed = try {
+            uriHandler.openUri(url)
+            false
+        } catch (_: IllegalArgumentException) {
+            true
+        }
+    }
+    return open to linkFailed
+}
+
+@Composable
+internal fun ReaderActions(content: @Composable () -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) { content() }
+}
+
+@Composable
+private fun BrowserButton(url: String, open: (String) -> Unit) {
+    OutlinedButton(onClick = { open(url) }) { Text(stringResource(R.string.open_in_scele)) }
+}

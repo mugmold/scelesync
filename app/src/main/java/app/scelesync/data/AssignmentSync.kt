@@ -8,11 +8,11 @@ internal fun List<Assignment>.retainEnrolledCourses(courses: List<Course>): List
 }
 
 internal fun AssignmentFeed.reconcileWith(previous: List<Assignment>): List<Assignment> {
-    val freshIds = items.mapTo(HashSet(), Assignment::id)
+    val freshIds = items.mapTo(HashSet(), Assignment::moduleId)
     val retained = previous.filter { assignment ->
         assignment.course.id !in verifiedCourseIds &&
             assignment.moduleId !in inaccessibleModuleIds &&
-            assignment.id !in freshIds
+            assignment.moduleId !in freshIds
     }
     return items.filterNot { it.moduleId in inaccessibleModuleIds } + retained
 }

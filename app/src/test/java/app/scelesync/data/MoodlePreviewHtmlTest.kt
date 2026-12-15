@@ -29,7 +29,7 @@ class MoodlePreviewHtmlTest {
         assertEquals("Rubric", preview.select(".table-scroll table caption").text())
         assertEquals("Points", preview.select(".table-scroll table td").text())
         assertEquals("val answer = 42", preview.select("pre code").text())
-        assertEquals("$SCELE_URL/image.png", preview.select("figure a img").attr("src"))
+        assertEquals("$SCELE_URL/image.png", preview.select("figure > img").attr("src"))
         assertEquals("Overview", preview.select("figcaption").text())
     }
 
@@ -78,11 +78,42 @@ class MoodlePreviewHtmlTest {
             """.trimIndent(),
         )
 
-        assertEquals("$SCELE_URL$filePath", preview.select(".preview-align-center > a").attr("href"))
-        assertEquals("80", preview.select(".preview-image-row a img").attr("width"))
-        assertEquals("$SCELE_URL$filePath", preview.select(".preview-image-row a img").attr("src"))
+        assertTrue(preview.select(".preview-align-center > a").isEmpty())
+        assertEquals("80", preview.select(".preview-image-row img").attr("width"))
+        assertEquals("$SCELE_URL$filePath", preview.select(".preview-image-row img").attr("src"))
         assertEquals(listOf("Brief", "Rubric"), preview.select(".preview-actions > a.preview-button").eachText())
         assertTrue(preview.select("p:has(br), [style], h4.preview-button").isEmpty())
+    }
+
+    @Test
+    fun imagesOnlyLinkWhenUsedAsButtonsToOtherContent() {
+        val preview = render(
+            """
+            <a href="/pluginfile.php/5/diagram.png?forcedownload=1"><img src="/pluginfile.php/5/diagram.png"></a>
+            <a href="/mod/page/view.php?id=12"><img src="/poster.png"></a>
+            <a href="/mod/page/view.php?id=13"><img src="/label.png">Course page</a>
+            <a role="button" href="/mod/page/view.php?id=14"><img src="/action.png" alt="Open activity"></a>
+            <a class="btn" href="/photo.png"><img src="/photo.png"></a>
+            """.trimIndent(),
+        )
+
+        assertEquals(5, preview.select("img").size)
+        assertEquals(listOf("$SCELE_URL/mod/page/view.php?id=14"), preview.select("a[href]:has(img)").eachAttr("href"))
+        assertEquals("Course page", preview.select("a[href]:not(:has(img))").text())
+    }
+
+    @Test
+    fun forumPostProfileLinksStayAsTextWhileOtherLinksRemainInteractive() {
+        val html = """
+            <p><a href="/user/view.php?id=111">Forum author</a>
+            $SCELE_URL/user/profile.php?id=222
+            <a href="/mod/forum/discuss.php?d=10">Another thread</a></p>
+        """.trimIndent()
+        val preview = Jsoup.parseBodyFragment(moodlePreviewBody(html, pageUrl, allowProfileLinks = false))
+
+        assertTrue(preview.text().contains("Forum author"))
+        assertTrue(preview.text().contains("/user/profile.php"))
+        assertEquals(listOf("$SCELE_URL/mod/forum/discuss.php?d=10"), preview.select("a[href]").eachAttr("href"))
     }
 
     private fun render(html: String): Document = Jsoup.parseBodyFragment(moodlePreviewBody(html, pageUrl))

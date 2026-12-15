@@ -10,7 +10,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.scelesync.data.CourseReaderCache
 import app.scelesync.data.DashboardCache
+import app.scelesync.data.PreviewImageCache
 import app.scelesync.data.SceleClient
 import app.scelesync.data.SessionStore
 import app.scelesync.ui.ProvideDeviceTimeZone
@@ -35,6 +37,8 @@ class MainActivity : ComponentActivity() {
                     SceleClient(diagnostic = diagnostic),
                     SessionStore(noBackupFilesDir),
                     DashboardCache(noBackupFilesDir),
+                    CourseReaderCache(noBackupFilesDir),
+                    PreviewImageCache(noBackupFilesDir),
                 )
             }
             val state by model.state.collectAsStateWithLifecycle()
@@ -44,9 +48,12 @@ class MainActivity : ComponentActivity() {
                         state = state,
                         onSignIn = model::signIn,
                         onRefresh = model::refresh,
+                        onRefreshCourseOutline = model::refreshCourseOutline,
                         onRefreshAnnouncements = model::refreshAnnouncements,
                         onLoadMoreAnnouncements = model::loadMoreAnnouncements,
                         loadPreviewImage = model::loadPreviewImage,
+                        savedCourseReading = model::savedCourseReading,
+                        fetchCourseReading = model::fetchCourseReading,
                         onRetryRestore = model::retryRestore,
                         onSignOut = model::signOut,
                     )

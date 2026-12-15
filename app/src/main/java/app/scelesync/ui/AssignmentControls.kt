@@ -15,7 +15,6 @@ import androidx.compose.material3.DisplayMode
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -62,10 +61,10 @@ private val ShortDate = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.ENGLIS
 @Composable
 internal fun AssignmentControls(
     course: Course?,
-    deadlinesOnly: Boolean,
+    courseMode: CourseMode,
     filters: AssignmentFilters,
     onBack: () -> Unit,
-    onModeChange: (Boolean) -> Unit,
+    onModeChange: (CourseMode) -> Unit,
     onFiltersChange: (AssignmentFilters) -> Unit,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
@@ -81,20 +80,7 @@ internal fun AssignmentControls(
 
     Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         CourseHeading(course, onBack)
-        if (course != null) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = deadlinesOnly,
-                    onClick = { onModeChange(false) },
-                    label = { Text(stringResource(R.string.deadlines)) },
-                )
-                FilterChip(
-                    selected = !deadlinesOnly,
-                    onClick = { onModeChange(true) },
-                    label = { Text(stringResource(R.string.all_assignments)) },
-                )
-            }
-        }
+        if (course != null) CourseNavigation(courseMode, onModeChange)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilterMenu(
                 label = stringResource(R.string.due_date_filter),

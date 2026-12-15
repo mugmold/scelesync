@@ -1,0 +1,144 @@
+package app.scelesync.data
+
+import java.io.File
+import java.security.MessageDigest
+import java.time.Instant
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+internal class CourseReaderCache(noBackupDirectory: File) {
+    private val directory = File(noBackupDirectory, "scele-reader")
+    private val lock = Mutex()
+
+    suspend fun read(token: String, request: CourseReadRequest): CourseReading? = onDisk {
+        val location = location(request) ?: return@onDisk null
+        val raw = location.read() ?: return@onDisk null
+        val value = JSONObject(raw.decodeToString())
+        if (value.optString("session") == fingerprint(token)) value.toReading(request) else null
+    }
+
+    suspend fun write(token: String, request: CourseReadRequest, content: CourseReading) = onDisk {
+        val location = location(request) ?: return@onDisk
+        val value = content.toJson().put("session", fingerprint(token))
+        location.write(value.toString().encodeToByteArray())
+    }
+
+    suspend fun forget(request: CourseReadRequest) = onDisk { location(request)?.clear() }
+
+    suspend fun retainCourses(enrolled: Set<Long>) = prune { course, _ -> course in enrolled }
+
+    suspend fun retainActivities(courseId: Long, outline: CourseOutline) {
+        val readable = outline.sections.flatMap(CourseSection::activities).filterNot(CourseActivity::restricted)
+            .mapTo(HashSet(), CourseActivity::id)
+        prune { course, module -> course != courseId || module in readable }
+    }
+
+    suspend fun clear() = prune { _, _ -> false }
+
+    private suspend fun prune(keep: (Long, Long) -> Boolean) = onDisk {
+        directory.listFiles().orEmpty().forEach { file ->
+            val parts = file.name.split('-', limit = 3)
+            val course = parts.getOrNull(0)?.toLongOrNull() ?: return@forEach
+            val module = parts.getOrNull(1)?.toLongOrNull() ?: return@forEach
+            if (!keep(course, module)) EncryptedFile(file).clear()
+        }
+    }
+
+    private fun location(request: CourseReadRequest): EncryptedFile? {
+        val suffix = when (request) {
+            is CourseReadRequest.Forum -> if (request.page == 0) "forum" else return null
+            is CourseReadRequest.Thread -> "thread-${request.discussionId}"
+            is CourseReadRequest.Page -> "page"
+        }
+        return EncryptedFile(File(directory, "${request.courseId}-${request.moduleId}-$suffix"))
+    }
+
+    private suspend fun <T> onDisk(action: suspend () -> T): T? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            try {
+                action()
+            } catch (_: LocalStorageException) {
+                null
+            } catch (_: JSONException) {
+                null
+            }
+        }
+    }
+
+    private fun fingerprint(token: String): String = Base64.getEncoder().encodeToString(
+        MessageDigest.getInstance("SHA-256").digest(token.encodeToByteArray()),
+    )
+}
+
+private fun CourseReading.toJson(): JSONObject = when (this) {
+    is CourseReading.Forum -> JSONObject().put("forumId", forumId).put("description", description).put("files", files.toJson())
+        .put("more", hasMore).put("partial", partial).put("items", JSONArray(discussions.map { discussion ->
+            JSONObject().put("id", discussion.id).put("subject", discussion.subject).put("author", discussion.author)
+                .put("created", discussion.createdAt?.epochSecond).put("count", discussion.replyCount)
+                .put("pinned", discussion.pinned).put("locked", discussion.locked)
+        }))
+    is CourseReading.Thread -> JSONObject().put("partial", partial).put("items", JSONArray(posts.map { post ->
+        JSONObject().put("id", post.id).put("parent", post.parentId).put("subject", post.subject)
+            .put("author", post.author).put("created", post.createdAt?.epochSecond)
+            .put("modified", post.modifiedAt?.epochSecond).put("html", post.html).put("files", post.files.toJson())
+            .put("deleted", post.deleted).put("private", post.privateReply)
+    }))
+    is CourseReading.Page -> JSONObject().put("html", html).put("files", files.toJson())
+}
+
+private fun JSONObject.toReading(request: CourseReadRequest): CourseReading = when (request) {
+    is CourseReadRequest.Forum -> CourseReading.Forum(
+        forumId = getLong("forumId"),
+        description = getString("description"),
+        files = files(),
+        discussions = getJSONArray("items").entries().map { item ->
+            ForumDiscussion(
+                id = item.getLong("id"),
+                subject = item.getString("subject"),
+                author = item.opt("author") as? String,
+                createdAt = item.date("created"),
+                replyCount = item.getInt("count"),
+                pinned = item.getBoolean("pinned"),
+                locked = item.getBoolean("locked"),
+            )
+        },
+        hasMore = getBoolean("more"),
+        partial = getBoolean("partial"),
+    )
+    is CourseReadRequest.Thread -> CourseReading.Thread(
+        posts = getJSONArray("items").entries().map { item ->
+            ForumPost(
+                id = item.getLong("id"),
+                parentId = item.optLong("parent").takeIf { it > 0 },
+                subject = item.getString("subject"),
+                author = item.opt("author") as? String,
+                createdAt = item.date("created"),
+                modifiedAt = item.date("modified"),
+                html = item.getString("html"),
+                files = item.files(),
+                deleted = item.getBoolean("deleted"),
+                privateReply = item.getBoolean("private"),
+            )
+        },
+        partial = getBoolean("partial"),
+    )
+    is CourseReadRequest.Page -> CourseReading.Page(getString("html"), files())
+}
+
+private fun List<AssignmentAttachment>.toJson(): JSONArray = JSONArray(map {
+    JSONObject().put("name", it.name).put("url", it.url)
+})
+
+private fun JSONObject.files(): List<AssignmentAttachment> = getJSONArray("files").entries().map {
+    AssignmentAttachment(it.getString("name"), it.opt("url") as? String)
+}
+
+private fun JSONObject.date(key: String): Instant? = optLong(key).takeIf { it > 0 }?.let(Instant::ofEpochSecond)
+
+private fun JSONArray.entries(): List<JSONObject> = List(length(), ::getJSONObject)

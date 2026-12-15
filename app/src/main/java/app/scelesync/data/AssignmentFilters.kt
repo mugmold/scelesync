@@ -68,7 +68,7 @@ internal fun List<Assignment>.filterAndSort(
         AssignmentSort.LAST_UPDATED -> compareByDescending<Assignment> { it.updatedAt }
         AssignmentSort.TITLE -> compareBy<Assignment, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
     }
-    return filtered.sortedWith(order.thenBy { it.id })
+    return filtered.sortedWith(order.thenBy { it.moduleId })
 }
 
 internal fun List<Assignment>.recentDeadlinePreview(now: Instant): List<Assignment> {

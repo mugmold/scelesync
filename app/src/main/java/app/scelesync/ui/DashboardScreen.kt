@@ -30,11 +30,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +56,7 @@ import app.scelesync.data.AssignmentSort
 import app.scelesync.data.Course
 import app.scelesync.data.DateRange
 import app.scelesync.data.PreviewImageLoader
+import app.scelesync.data.TrackedActivityKind
 import app.scelesync.data.filterAndSort
 import java.time.Instant
 import kotlinx.coroutines.delay
@@ -65,14 +68,18 @@ private enum class DashboardTab(val label: Int, val icon: ImageVector) {
 }
 
 private val AllAssignments = AssignmentFilters(DateRange.ALL_DATES, AssignmentSort.LAST_UPDATED)
+private val ActivityTypeFilterSaver = listSaver<List<String>, String>(save = { it }, restore = { it })
 
 @Composable
 internal fun SignedInScreen(
     state: SceleUiState.SignedIn,
     onRefresh: () -> Unit,
+    onRefreshCourseOutline: (Long) -> Unit,
     onRefreshAnnouncements: () -> Unit,
     onLoadMoreAnnouncements: () -> Unit,
     loadPreviewImage: PreviewImageLoader,
+    savedCourseReading: CourseReadingLoader,
+    fetchCourseReading: CourseReadingLoader,
     onSignOut: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(DashboardTab.HOME) }
@@ -89,19 +96,41 @@ internal fun SignedInScreen(
     var courseAllFilters by rememberSaveable(stateSaver = AssignmentFiltersSaver) {
         mutableStateOf(AllAssignments)
     }
-    var showAllCourseWork by rememberSaveable { mutableStateOf(false) }
+    var courseMode by rememberSaveable { mutableStateOf(CourseMode.CONTENTS) }
+    var courseActivityId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var courseSectionId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var excludedActivityTypes by rememberSaveable(stateSaver = ActivityTypeFilterSaver) {
+        mutableStateOf(emptyList())
+    }
     val deadlinesList = rememberLazyListState()
     val coursesList = rememberLazyListState()
     val homeList = rememberLazyListState()
     val announcementsList = rememberLazyListState()
     val courseWorkList = key(courseId) { rememberLazyListState() }
+    val courseContentsList = key(courseId) { rememberLazyListState() }
     val course = remember(state.courses, tab, courseId) {
         if (tab == DashboardTab.COURSES) state.courses.firstOrNull { it.id == courseId } else null
     }
-    val picked = remember(state.assignments, assignmentId, course) {
-        state.assignments.firstOrNull {
-            it.id == assignmentId && (course == null || it.course.id == course.id)
-        }
+    val outline = course?.let { state.courseOutlines[it.id] }
+    val courseError = course?.let { state.courseOutlineErrors[it.id] }
+    val browsingContents = course != null && courseMode == CourseMode.CONTENTS
+    val availableWork = remember(state.assignments, state.courseOutlines) {
+        val restrictedIds = state.courseOutlines.values.asSequence().flatMap { it.sections.asSequence() }
+            .flatMap { it.activities.asSequence() }.filter { it.restricted }.map { it.id }.toSet()
+        state.assignments.filterNot { it.moduleId in restrictedIds }
+    }
+    val picked = remember(availableWork, assignmentId, course) {
+        availableWork.firstOrNull { it.moduleId == assignmentId && (course == null || it.course.id == course.id) }
+    }
+    val activity = remember(outline, courseActivityId) {
+        outline?.sections?.asSequence()?.flatMap { it.activities.asSequence() }
+            ?.firstOrNull { it.id == courseActivityId && !it.restricted }
+    }
+    val section = remember(outline, courseSectionId) {
+        outline?.sections?.firstOrNull { it.id == courseSectionId && !it.restricted }
+    }
+    LaunchedEffect(course?.id) {
+        if (course != null && outline == null) onRefreshCourseOutline(course.id)
     }
     val announcement = remember(state.announcements, announcementId) {
         state.announcements.firstOrNull { it.id == announcementId }
@@ -110,6 +139,8 @@ internal fun SignedInScreen(
     val onBack: () -> Unit = {
         when {
             announcement != null -> announcementId = null
+            activity != null -> courseActivityId = null
+            section != null -> courseSectionId = null
             picked != null -> assignmentId = null
             showAnnouncements -> showAnnouncements = false
             course != null -> courseId = null
@@ -124,13 +155,50 @@ internal fun SignedInScreen(
 
     BoxWithConstraints(Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
         val expanded = maxWidth >= 840.dp
-        if (announcement != null || picked != null && (!expanded || tab == DashboardTab.HOME)) {
+        if (announcement != null || activity != null || section != null ||
+            picked != null && (!expanded || tab == DashboardTab.HOME || browsingContents)
+        ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
                     if (announcement != null) {
                         key(announcement.id) { AnnouncementDetail(announcement, loadPreviewImage, onBack) }
+                    } else if (course != null && activity != null) {
+                        key("activity", activity.id) {
+                            when (activity.type) {
+                                "forum" -> CourseForumScreen(
+                                    course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
+                                )
+                                "page" -> CoursePageScreen(
+                                    course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
+                                )
+                                "assign", "quiz" -> {
+                                    val details = availableWork.firstOrNull { it.moduleId == activity.id }
+                                    if (details == null) {
+                                        CourseContentDetail(
+                                            course, activity.title, activity.description, loadPreviewImage, onBack, activity,
+                                        )
+                                    } else {
+                                        AssignmentDetail(
+                                            details.copy(
+                                                instructionsHtml = details.instructionsHtml.ifBlank { activity.description },
+                                                attachments = (details.attachments + activity.files).distinctBy { it.url ?: it.name },
+                                            ),
+                                            loadPreviewImage,
+                                            onBack,
+                                        )
+                                    }
+                                }
+                                else -> CourseContentDetail(
+                                    course, activity.title, activity.description, loadPreviewImage, onBack, activity,
+                                )
+                            }
+                        }
+                    } else if (course != null && section != null) {
+                        key("section", section.id) {
+                            CourseContentDetail(course, section.title, section.summary, loadPreviewImage, onBack)
+                        }
                     } else if (picked != null) {
-                        key(picked.id) { AssignmentDetail(picked, loadPreviewImage, onBack) }
+                        key(picked.moduleId) { AssignmentDetail(picked, loadPreviewImage, onBack) }
                     }
                 }
             }
@@ -146,17 +214,20 @@ internal fun SignedInScreen(
                 onRefresh = when {
                     browsingAnnouncements && state.loadMoreError != null && !newsNeedsRetry -> onLoadMoreAnnouncements
                     browsingAnnouncements -> onRefreshAnnouncements
+                    browsingContents -> { { onRefreshCourseOutline(course.id) } }
                     else -> onRefresh
                 },
                 onSignOut = onSignOut,
                 syncedAt = when {
                     browsingAnnouncements -> state.announcementsSyncedAt
+                    browsingContents -> outline?.syncedAt
                     tab == DashboardTab.HOME -> state.dashboardSyncedAt
                     else -> state.syncedAt
                 },
                 needsRetry = when {
                     browsingAnnouncements -> newsNeedsRetry || state.loadMoreError != null
-                    tab == DashboardTab.HOME -> workNeedsRetry || newsNeedsRetry
+                    browsingContents -> courseError != null
+                    tab == DashboardTab.HOME -> workNeedsRetry || newsNeedsRetry || state.courseOutlineErrors.isNotEmpty()
                     else -> workNeedsRetry
                 },
             )
@@ -175,8 +246,8 @@ internal fun SignedInScreen(
                         )
                     } else {
                         val zone = LocalTimeZone.current
-                        val recentDeadlines = remember(state.assignments, now, zone) {
-                            state.assignments.filterAndSort(AssignmentFilters(), true, now, zone)
+                        val recentDeadlines = remember(availableWork, now, zone) {
+                            availableWork.filterAndSort(AssignmentFilters(), true, now, zone)
                         }
                         HomeOverview(
                             state = state,
@@ -200,13 +271,32 @@ internal fun SignedInScreen(
                         courseId = it
                         assignmentId = null
 
-                        showAllCourseWork = false
+                        courseMode = CourseMode.CONTENTS
+                        courseActivityId = null
+                        courseSectionId = null
+                        excludedActivityTypes = emptyList()
                         courseDeadlinesFilters = AssignmentFilters()
                         courseAllFilters = AllAssignments
                     }
                 }
+            } else if (browsingContents) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    CourseContentsScreen(
+                        course = course,
+                        outline = outline,
+                        error = courseError,
+                        excludedTypes = excludedActivityTypes,
+                        onExcludedTypesChange = { excludedActivityTypes = it },
+                        onBack = onBack,
+                        onModeChange = { courseMode = it },
+                        listState = courseContentsList,
+                        onOpenActivity = { courseActivityId = it },
+                        onOpenSection = { courseSectionId = it },
+                        modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+                    )
+                }
             } else {
-                val deadlinesOnly = course == null || !showAllCourseWork
+                val deadlinesOnly = course == null || courseMode == CourseMode.DEADLINES
                 val filters = when {
                     course == null -> deadlinesFilters
                     deadlinesOnly -> courseDeadlinesFilters
@@ -214,16 +304,17 @@ internal fun SignedInScreen(
                 }
                 val browsing: @Composable () -> Unit = {
                     val zone = LocalTimeZone.current
-                    val shown = remember(state.assignments, course, filters, deadlinesOnly, now, zone) {
-                        val source = if (course == null) state.assignments
-                        else state.assignments.filter { it.course.id == course.id }
+                    val shown = remember(availableWork, course, filters, deadlinesOnly, now, zone) {
+                        val source = if (course == null) availableWork else availableWork.filter {
+                            it.course.id == course.id && (deadlinesOnly || it.kind == TrackedActivityKind.Assignment)
+                        }
                         source.filterAndSort(filters, deadlinesOnly, now, zone)
                     }
                     AssignmentList(
                         state = state,
                         assignments = shown,
                         listState = if (course == null) deadlinesList else courseWorkList,
-                        selectedId = picked?.id,
+                        selectedId = picked?.moduleId,
                         showCourse = course == null,
                         currentTime = now,
                         groupRecent = filters.range == DateRange.RECENT,
@@ -232,14 +323,14 @@ internal fun SignedInScreen(
                     ) {
                         AssignmentControls(
                             course = course,
-                            deadlinesOnly = deadlinesOnly,
+                            courseMode = courseMode,
                             filters = filters,
                             onBack = {
                                 courseId = null
                                 assignmentId = null
                             },
-                            onModeChange = { all ->
-                                showAllCourseWork = all
+                            onModeChange = { mode ->
+                                courseMode = mode
                                 assignmentId = null
                             },
                             onFiltersChange = { update ->
@@ -260,12 +351,12 @@ internal fun SignedInScreen(
                         Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
                             if (picked == null) {
                                 Text(
-                                    stringResource(R.string.select_assignment),
+                                    stringResource(if (deadlinesOnly) R.string.select_deadline else R.string.select_assignment),
                                     Modifier.padding(24.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             } else {
-                                key(picked.id) { AssignmentDetail(picked, loadPreviewImage, onBack) }
+                                key(picked.moduleId) { AssignmentDetail(picked, loadPreviewImage, onBack) }
                             }
                         }
                     }
@@ -283,6 +374,8 @@ internal fun SignedInScreen(
                                 showAnnouncements = false
                                 announcementId = null
                                 assignmentId = null
+                                courseActivityId = null
+                                courseSectionId = null
                             }
                         },
                         icon = { Icon(option.icon, contentDescription = null) },

@@ -2,7 +2,6 @@ package app.scelesync.data
 
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
 import java.time.ZoneId
@@ -10,14 +9,19 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import kotlin.coroutines.coroutineContext
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.EventListener
 import okhttp3.FormBody
 import okhttp3.HttpUrl
@@ -31,12 +35,13 @@ import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
 
-private const val SITE_COURSE_ID = 1
+private const val SITE_COURSE_ID = 1L
 private const val FORUM_SORT_CREATED_DESC = 3
 private const val LOGIN_OPERATION = "login"
 private const val MIN_REQUEST_GAP_MS = 350L
 private const val DEFAULT_RETRY_DELAY_SECONDS = 60L
-private const val READ_RETRY_DELAY_MS = 1200L
+private const val TRANSIENT_RETRY_DELAY_MS = 1200L
+private val TransientHttpStatuses = setOf(408, 500, 502, 503, 504)
 private const val MAX_PREVIEW_IMAGE_BYTES = 4L * 1024 * 1024
 private val PreviewImageTypes = setOf("image/avif", "image/gif", "image/jpeg", "image/png", "image/webp")
 
@@ -44,10 +49,25 @@ internal data class Account(val id: Long, val name: String)
 
 internal data class Course(val id: Long, val title: String, val code: String)
 
-internal data class AssignmentAttachment(val name: String, val url: String?)
+internal data class AssignmentAttachment(
+    val name: String,
+    val url: String?,
+    val directory: String = "",
+)
 
 internal class PreviewImage(val contentType: String, val bytes: ByteArray)
+
+internal sealed interface PreviewImageResult {
+    data class Loaded(val image: PreviewImage) : PreviewImageResult
+    data object Unavailable : PreviewImageResult
+    data object Missing : PreviewImageResult
+}
+
 internal typealias PreviewImageLoader = suspend (String) -> PreviewImage?
+
+internal enum class TrackedActivityKind(val module: String) {
+    Assignment("assign"), Quiz("quiz"),
+}
 
 internal data class Assignment(
     val id: Long,
@@ -58,9 +78,13 @@ internal data class Assignment(
     val updatedAt: Instant?,
     val instructionsHtml: String,
     val attachments: List<AssignmentAttachment>,
+    val kind: TrackedActivityKind = TrackedActivityKind.Assignment,
+    val opensAt: Instant? = null,
 ) {
-    val webUrl: String get() = "$SCELE_URL/mod/assign/view.php?id=$moduleId"
+    val webUrl: String get() = "$SCELE_URL/mod/${kind.module}/view.php?id=$moduleId"
 }
+
+internal fun coursePageUrl(courseId: Long): String = "$SCELE_URL/course/view.php?id=$courseId"
 
 internal data class AssignmentFeed(
     val items: List<Assignment>,
@@ -82,6 +106,8 @@ internal class SceleClient(
     private val diagnostic: ((String) -> Unit)? = null,
 ) {
     private val requestLock = Mutex()
+    private val requestPacing = Mutex()
+    private val imageSlots = Semaphore(3)
     private var lastRequest: TimeMark? = null
     private var retryNotBefore: Instant? = null
     private var cooldownFailure = SceleFailure.RATE_LIMITED
@@ -96,6 +122,7 @@ internal class SceleClient(
         .eventListenerFactory { call -> call.request().tag(RequestProgress::class.java) ?: EventListener.NONE }
         .build()
     private val imageClient = client.newBuilder()
+        .connectionPool(ConnectionPool())
         .callTimeout(6, TimeUnit.SECONDS)
         .build()
     private val publicImageClient = imageClient.newBuilder()
@@ -135,6 +162,43 @@ internal class SceleClient(
         courses
     }
 
+    suspend fun courseOutline(token: String, courseId: Long): CourseOutline = network {
+        val result = call(token, "core_course_get_contents") {
+            add("courseid", courseId.toString())
+        } as? JSONArray ?: serviceError()
+
+        CourseOutline(parseCourseSections(result, coursePageUrl(courseId)), now())
+    }
+
+    suspend fun quizzes(token: String, courses: List<Course>): AssignmentFeed = network {
+        if (courses.isEmpty()) return@network AssignmentFeed(emptyList(), emptySet(), emptySet(), isPartial = false)
+
+        val coursesById = courses.associateBy(Course::id)
+        val result = call(token, "mod_quiz_get_quizzes_by_courses") {
+            courses.forEachIndexed { index, course -> add("courseids[$index]", course.id.toString()) }
+        } as? JSONObject ?: serviceError()
+        val quizzes = result.getJSONArray("quizzes").objects().mapNotNull { quiz ->
+            val course = coursesById[quiz.getLong("course")] ?: return@mapNotNull null
+            // moodle omits timing and instructions when the account cannot view the quiz
+            if (!quiz.has("timeclose")) return@mapNotNull null
+
+            Assignment(
+                id = quiz.getLong("id"),
+                moduleId = quiz.getLong("coursemodule"),
+                title = quiz.getString("name"),
+                course = course,
+                dueAt = quiz.timestamp("timeclose"),
+                updatedAt = quiz.timestamp("timemodified"),
+                instructionsHtml = quiz.nonBlank("intro").orEmpty(),
+                attachments = quiz.moodleAttachments("introfiles"),
+                kind = TrackedActivityKind.Quiz,
+                opensAt = quiz.timestamp("timeopen"),
+            )
+        }.distinctBy(Assignment::moduleId)
+
+        result.activityFeed(quizzes, coursesById.keys, coursesById.keys)
+    }
+
     suspend fun assignments(token: String, courses: List<Course>): AssignmentFeed = network {
         if (courses.isEmpty()) {
             return@network AssignmentFeed(emptyList(), emptySet(), emptySet(), isPartial = false)
@@ -157,38 +221,19 @@ internal class SceleClient(
             report("Assignments: ${items.size} accessible, ${recent.size - passed} upcoming, $passed recently passed")
         }
 
-        val warnings = result.optJSONArray("warnings")?.objects().orEmpty()
         val verifiedCourses = groups.mapTo(HashSet()) { it.getLong("id") }.intersect(coursesById.keys)
-        val blockedCourses = warnings.idsFor("course")
-        val blockedModules = warnings.idsFor("module")
-        val unscopedWarning = warnings.any {
-            val item = it.optString("item")
-            (item != "course" && item != "module") || it.optLong("itemid") <= 0
-        }
-        AssignmentFeed(
-            items = items,
-            verifiedCourseIds = if (unscopedWarning) emptySet() else verifiedCourses - blockedCourses,
-            inaccessibleModuleIds = blockedModules,
-            isPartial = unscopedWarning || blockedCourses.isNotEmpty() || verifiedCourses.size != courses.size,
-        )
+        result.activityFeed(items, coursesById.keys, verifiedCourses)
     }
 
     suspend fun siteNewsForum(token: String): SiteNewsForum? = network {
-        val forums = call(token, "mod_forum_get_forums_by_courses") {
-            add("courseids[0]", SITE_COURSE_ID.toString())
-        } as? JSONArray ?: serviceError()
-        val forum = forums.objects().firstOrNull { it.optString("type") == "news" }
+        val forums = forums(token, SITE_COURSE_ID)
+        val forum = forums.firstOrNull { it.optString("type") == "news" }
             ?: return@network null
         SiteNewsForum(forum.getLong("id"), forum.optInt("numdiscussions", -1).takeIf { it >= 0 })
     }
 
     suspend fun announcementPage(token: String, forum: SiteNewsForum, page: Int): AnnouncementPage = network {
-        val response = call(token, "mod_forum_get_forum_discussions") {
-            add("forumid", forum.id.toString())
-            add("sortorder", FORUM_SORT_CREATED_DESC.toString())
-            add("page", page.toString())
-            add("perpage", ANNOUNCEMENT_PAGE_SIZE.toString())
-        } as? JSONObject ?: serviceError()
+        val response = forumDiscussions(token, forum.id, page, ANNOUNCEMENT_PAGE_SIZE, FORUM_SORT_CREATED_DESC)
         val discussions = response.getJSONArray("discussions").objects()
         val warnings = response.optJSONArray("warnings")?.objects().orEmpty()
         val traversed = (page.toLong() + 1L) * ANNOUNCEMENT_PAGE_SIZE
@@ -201,9 +246,111 @@ internal class SceleClient(
         )
     }
 
-    suspend fun previewImage(token: String, rawUrl: String): PreviewImage? = withContext(Dispatchers.IO) {
+    suspend fun readCourseContent(token: String, request: CourseReadRequest): CourseReading = network {
+        when (request) {
+            is CourseReadRequest.Forum -> {
+                val forum = if (request.page == 0 || request.forumId == null) {
+                    forums(token, request.courseId).firstOrNull { it.optLong("cmid") == request.moduleId } ?: accessDenied()
+                } else {
+                    null
+                }
+                val forumId = forum?.getLong("id") ?: requireNotNull(request.forumId)
+                val result = forumDiscussions(token, forumId, request.page, COURSE_FORUM_PAGE_SIZE)
+                val rows = result.getJSONArray("discussions").objects()
+                val warnings = result.optJSONArray("warnings")?.objects().orEmpty()
+                val hiddenIds = warnings.idsFor("post")
+                val total = forum?.optLong("numdiscussions", -1) ?: -1
+                val traversed = (request.page.toLong() + 1) * COURSE_FORUM_PAGE_SIZE
+                CourseReading.Forum(
+                    forumId = forumId,
+                    description = forum?.nonBlank("intro").orEmpty(),
+                    files = forum?.readerAttachments("introfiles", forumModuleUrl(request.moduleId)).orEmpty(),
+                    discussions = rows.filterNot { it.optLong("discussion") in hiddenIds }.map { row ->
+                        ForumDiscussion(
+                            id = row.getLong("discussion"),
+                            subject = row.nonBlank("name") ?: row.getString("subject"),
+                            author = row.nonBlank("userfullname"),
+                            createdAt = row.timestamp("created"),
+                            replyCount = row.optInt("numreplies").coerceAtLeast(0),
+                            pinned = row.optBoolean("pinned") || row.optInt("pinned") == 1,
+                            locked = row.optBoolean("locked") || row.optInt("locked") == 1,
+                        )
+                    }.distinctBy(ForumDiscussion::id),
+                    hasMore = rows.size + warnings.size >= COURSE_FORUM_PAGE_SIZE && (total < 0 || traversed < total),
+                    partial = warnings.any { it.optString("item") != "post" || it.optLong("itemid") <= 0 },
+                )
+            }
+            is CourseReadRequest.Thread -> {
+                val result = call(token, "mod_forum_get_discussion_posts") {
+                    add("discussionid", request.discussionId.toString())
+                    add("sortby", "created")
+                    add("sortdirection", "ASC")
+                } as? JSONObject ?: serviceError()
+                if (result.getLong("courseid") != request.courseId || result.getLong("forumid") != request.forumId) {
+                    accessDenied()
+                }
+                val url = forumThreadUrl(request.discussionId)
+                CourseReading.Thread(
+                    posts = result.getJSONArray("posts").objects().map { row ->
+                        val deleted = row.optBoolean("isdeleted")
+                        ForumPost(
+                            id = row.getLong("id"),
+                            parentId = row.optLong("parentid").takeIf { it > 0 },
+                            subject = row.nonBlank("subject").orEmpty(),
+                            author = row.optJSONObject("author")?.takeUnless { it.optBoolean("isdeleted") }
+                                ?.nonBlank("fullname")?.takeUnless { deleted },
+                            createdAt = row.timestamp("timecreated"),
+                            modifiedAt = row.timestamp("timemodified"),
+                            html = if (deleted) "" else row.nonBlank("message").orEmpty(),
+                            files = if (deleted) emptyList() else row.readerAttachments("attachments", url),
+                            deleted = deleted,
+                            privateReply = row.optBoolean("isprivatereply"),
+                        )
+                    }.distinctBy(ForumPost::id),
+                    partial = (result.optJSONArray("warnings")?.length() ?: 0) > 0,
+                )
+            }
+            is CourseReadRequest.Page -> {
+                val result = call(token, "mod_page_get_pages_by_courses") {
+                    add("courseids[0]", request.courseId.toString())
+                } as? JSONObject ?: serviceError()
+                val page = result.getJSONArray("pages").objects()
+                    .firstOrNull { it.optLong("coursemodule") == request.moduleId } ?: accessDenied()
+                if (!page.has("content")) accessDenied()
+                CourseReading.Page(
+                    html = page.nonBlank("content").orEmpty(),
+                    files = page.readerAttachments("contentfiles", pageModuleUrl(request.moduleId)),
+                )
+            }
+        }
+    }
+
+    private suspend fun forums(token: String, courseId: Long): List<JSONObject> {
+        val result = call(token, "mod_forum_get_forums_by_courses") {
+            add("courseids[0]", courseId.toString())
+        } as? JSONArray ?: serviceError()
+        return result.objects()
+    }
+
+    private suspend fun forumDiscussions(
+        token: String,
+        forumId: Long,
+        page: Int,
+        pageSize: Int,
+        sortOrder: Int? = null,
+    ): JSONObject = call(token, "mod_forum_get_forum_discussions") {
+        add("forumid", forumId.toString())
+        sortOrder?.let { add("sortorder", it.toString()) }
+        add("page", page.toString())
+        add("perpage", pageSize.toString())
+    } as? JSONObject ?: serviceError()
+
+    private fun JSONObject.readerAttachments(key: String, pageUrl: String): List<AssignmentAttachment> =
+        moodleAttachments(key).map { it.copy(url = it.url?.let { url -> moodleBrowserUrl(url, pageUrl) }) }
+
+    suspend fun previewImage(token: String, rawUrl: String): PreviewImageResult = withContext(Dispatchers.IO) {
         val url = rawUrl.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
-            ?: return@withContext null
+            ?: return@withContext PreviewImageResult.Missing
         val pluginImage = scelePluginImageUrl(rawUrl)
         val authenticatedUrl = pluginImage?.newBuilder()
             ?.encodedPath("/webservice${pluginImage.encodedPath}")
@@ -211,25 +358,23 @@ internal class SceleClient(
             ?.addQueryParameter("token", token)
             ?.build()
         val publicUrl = if (pluginImage == null) url else url.newBuilder().query(null).build()
+        val onScele = url.host == baseUrl.host && url.port == baseUrl.port
 
-        requestLock.withLock {
-            val onScele = url.host == baseUrl.host
-            if (onScele && retryNotBefore?.isAfter(now()) == true) return@withLock null
-
+        imageSlots.withPermit {
             try {
-                authenticatedUrl?.let { downloadPreviewImage(imageClient, it, onScele) }
-                    ?: downloadPreviewImage(publicImageClient, publicUrl, onScele)
+                val authenticated = authenticatedUrl?.let { downloadPreviewImage(imageClient, it, onScele) }
+                if (authenticated != null && authenticated != PreviewImageResult.Missing) authenticated
+                else downloadPreviewImage(publicImageClient, publicUrl, onScele)
             } catch (_: IOException) {
-                null
+                PreviewImageResult.Unavailable
             } catch (_: SceleException) {
-                null
+                PreviewImageResult.Unavailable
             }
         }
     }
 
-    private suspend fun downloadPreviewImage(http: OkHttpClient, url: HttpUrl, onScele: Boolean): PreviewImage? {
-        waitForRequestGap()
-        lastRequest = TimeSource.Monotonic.markNow()
+    private suspend fun downloadPreviewImage(http: OkHttpClient, url: HttpUrl, onScele: Boolean): PreviewImageResult {
+        if (onScele) awaitSceleRequestSlot()
         val request = Request.Builder().url(url).header("Accept", "image/*").build()
 
         return http.newCall(request).execute().use { response ->
@@ -239,15 +384,38 @@ internal class SceleClient(
                     503 -> startCooldown(response.header("Retry-After"), SceleFailure.SERVICE_BUSY)
                 }
             }
-            if (!response.isSuccessful) return null
+            if (response.code in TransientHttpStatuses || response.code == 429) return PreviewImageResult.Unavailable
+            if (!response.isSuccessful) return PreviewImageResult.Missing
 
             val body = response.body
             val contentType = body.contentType()?.let { "${it.type}/${it.subtype}" }
-            if (contentType !in PreviewImageTypes || body.contentLength() > MAX_PREVIEW_IMAGE_BYTES) return null
-            if (body.source().request(MAX_PREVIEW_IMAGE_BYTES + 1)) return null
+            if (contentType !in PreviewImageTypes || body.contentLength() > MAX_PREVIEW_IMAGE_BYTES) {
+                return PreviewImageResult.Missing
+            }
+            if (body.source().request(MAX_PREVIEW_IMAGE_BYTES + 1)) return PreviewImageResult.Missing
 
-            PreviewImage(requireNotNull(contentType), body.bytes())
+            PreviewImageResult.Loaded(PreviewImage(requireNotNull(contentType), body.bytes()))
         }
+    }
+
+    private fun JSONObject.activityFeed(
+        items: List<Assignment>,
+        requestedCourses: Set<Long>,
+        verifiedCourses: Set<Long>,
+    ): AssignmentFeed {
+        val warnings = optJSONArray("warnings")?.objects().orEmpty()
+        val blockedCourses = warnings.idsFor("course")
+        val unscopedWarning = warnings.any {
+            val item = it.optString("item")
+            (item != "course" && item != "module") || it.optLong("itemid") <= 0
+        }
+
+        return AssignmentFeed(
+            items = items,
+            verifiedCourseIds = if (unscopedWarning) emptySet() else verifiedCourses - blockedCourses,
+            inaccessibleModuleIds = warnings.idsFor("module"),
+            isPartial = unscopedWarning || blockedCourses.isNotEmpty() || verifiedCourses != requestedCourses,
+        )
     }
 
     private fun List<JSONObject>.idsFor(item: String): Set<Long> = mapNotNullTo(HashSet()) { warning ->
@@ -304,37 +472,44 @@ internal class SceleClient(
     }
 
     private suspend fun request(operation: String, url: HttpUrl, form: FormBody): Any = requestLock.withLock {
-        if (retryNotBefore?.isAfter(now()) == true) throw SceleException(cooldownFailure)
-        waitForRequestGap()
-
-        val progress = RequestProgress()
         try {
-            executeRequest(operation, url, form, progress)
-        } catch (error: SocketTimeoutException) {
-            if (operation == LOGIN_OPERATION || !progress.canRetryRead) throw error
+            executeRequest(operation, url, form, canRetry = true)
+        } catch (error: IOException) {
+            if (error is SSLException) throw error
 
-            delay(READ_RETRY_DELAY_MS)
-            client.connectionPool.evictAll()
-            diagnostic?.invoke("$operation retrying on a fresh connection")
-            executeRequest(operation, url, form, RequestProgress())
+            retryRequest(operation, url, form)
+        } catch (_: RetryableResponse) {
+            retryRequest(operation, url, form)
         }
     }
 
-    private suspend fun waitForRequestGap() {
-        val elapsed = lastRequest?.elapsedNow()?.inWholeMilliseconds ?: return
-        val remaining = MIN_REQUEST_GAP_MS - elapsed
-        if (remaining > 0) delay(remaining)
+    private suspend fun retryRequest(operation: String, url: HttpUrl, form: FormBody): Any {
+        coroutineContext.ensureActive()
+        diagnostic?.invoke("$operation retrying once on a fresh connection")
+        delay(TRANSIENT_RETRY_DELAY_MS)
+        client.connectionPool.evictAll()
+        return executeRequest(operation, url, form, canRetry = false)
     }
 
-    private fun executeRequest(operation: String, url: HttpUrl, form: FormBody, progress: RequestProgress): Any {
+    private class RetryableResponse : Exception()
+
+    private suspend fun awaitSceleRequestSlot() = requestPacing.withLock {
+        if (retryNotBefore?.isAfter(now()) == true) throw SceleException(cooldownFailure)
+        val elapsed = lastRequest?.elapsedNow()?.inWholeMilliseconds
+        if (elapsed != null && elapsed < MIN_REQUEST_GAP_MS) delay(MIN_REQUEST_GAP_MS - elapsed)
+        lastRequest = TimeSource.Monotonic.markNow()
+    }
+
+    private suspend fun executeRequest(operation: String, url: HttpUrl, form: FormBody, canRetry: Boolean): Any {
+        awaitSceleRequestSlot()
+        val progress = RequestProgress()
         val started = TimeSource.Monotonic.markNow()
-        lastRequest = started
         val request = Request.Builder().url(url).post(form).tag(RequestProgress::class.java, progress).build()
 
         try {
             return client.newCall(request).execute().use { response ->
                 diagnostic?.invoke("$operation HTTP ${response.code} in ${started.elapsedNow().inWholeMilliseconds} ms")
-                readResponse(operation, response)
+                readResponse(operation, response, canRetry)
             }
         } catch (error: IOException) {
             diagnostic?.let { report ->
@@ -346,21 +521,34 @@ internal class SceleClient(
         }
     }
 
-    private fun readResponse(operation: String, response: Response): Any {
+    private suspend fun readResponse(operation: String, response: Response, canRetry: Boolean): Any {
+        val retryAfter = response.header("Retry-After")
+        if (response.code in TransientHttpStatuses && canRetry && retryAfter.isNullOrBlank()) {
+            throw RetryableResponse()
+        }
         when (response.code) {
             401 -> throw SceleException(
                 if (operation == LOGIN_OPERATION) SceleFailure.CREDENTIALS else SceleFailure.SESSION_EXPIRED,
             )
             403 -> throw SceleException(SceleFailure.ACCESS_DENIED)
-            429 -> startCooldown(response.header("Retry-After"), SceleFailure.RATE_LIMITED)
-            503 -> startCooldown(response.header("Retry-After"), SceleFailure.SERVICE_BUSY)
+            429 -> startCooldown(retryAfter, SceleFailure.RATE_LIMITED)
+            503 -> startCooldown(retryAfter, SceleFailure.SERVICE_BUSY)
+            in TransientHttpStatuses -> if (!retryAfter.isNullOrBlank()) {
+                startCooldown(retryAfter, SceleFailure.SERVICE_BUSY)
+            }
         }
         if (!response.isSuccessful) serviceError()
 
         val result = try {
-            JSONTokener(response.body.string()).nextValue()
+            val parser = JSONTokener(response.body.string())
+            val payload = parser.nextValue()
+            if ((payload !is JSONObject && payload !is JSONArray) || parser.nextClean() != '\u0000') {
+                throw JSONException("Expected a Moodle JSON object or array")
+            }
+            payload
         } catch (error: JSONException) {
             diagnostic?.invoke("$operation returned a non-JSON response")
+            if (canRetry) throw RetryableResponse()
             throw error
         }
         if (result !is JSONObject || (!result.has("exception") && !result.has("errorcode"))) return result
@@ -369,7 +557,8 @@ internal class SceleClient(
             "invalidlogin", "invalidcredentials" -> SceleFailure.CREDENTIALS
             "invalidtoken", "invalidtokenexpired" -> SceleFailure.SESSION_EXPIRED
             "accessexception", "servicenotavailable", "enrolmentrequired",
-            "webserviceaccessusercannotuse" -> SceleFailure.ACCESS_DENIED
+            "webserviceaccessusercannotuse", "cannotviewdiscussion", "cannotviewpost",
+            "invaliddiscussionid", "invalidrecord" -> SceleFailure.ACCESS_DENIED
             "auth_ldap_noconnect_all", "auth_ldap_noconnect" -> SceleFailure.ACCOUNT_SERVICE_UNAVAILABLE
             else -> SceleFailure.SERVICE
         }
@@ -393,8 +582,6 @@ internal class SceleClient(
         var phase = RequestPhase.CONNECTING
             private set
 
-        val canRetryRead: Boolean get() = phase == RequestPhase.WAITING_FOR_HEADERS
-
         override fun secureConnectStart(call: Call) {
             phase = RequestPhase.HANDSHAKE
         }
@@ -408,7 +595,7 @@ internal class SceleClient(
         }
     }
 
-    private fun startCooldown(retryAfter: String?, failure: SceleFailure): Nothing {
+    private suspend fun startCooldown(retryAfter: String?, failure: SceleFailure): Nothing {
         val receivedAt = now()
         val value = retryAfter?.trim()
         val retryAt = value?.toLongOrNull()?.takeIf { it >= 0 }?.let { seconds ->
@@ -416,9 +603,14 @@ internal class SceleClient(
         } ?: value?.let { date ->
             runCatching { ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant() }.getOrNull()
         }
-        retryNotBefore = retryAt?.let { maxOf(it, receivedAt.plusSeconds(1)) }
+        val until = retryAt?.let { maxOf(it, receivedAt.plusSeconds(1)) }
             ?: receivedAt.plusSeconds(DEFAULT_RETRY_DELAY_SECONDS)
-        cooldownFailure = failure
+        requestPacing.withLock {
+            if (retryNotBefore?.isAfter(until) != true) {
+                retryNotBefore = until
+                cooldownFailure = failure
+            }
+        }
         throw SceleException(failure)
     }
 
@@ -438,6 +630,8 @@ internal class SceleClient(
             serviceError()
         }
     }
+
+    private fun accessDenied(): Nothing = throw SceleException(SceleFailure.ACCESS_DENIED)
 
     private fun serviceError(): Nothing = throw SceleException(SceleFailure.SERVICE)
 }

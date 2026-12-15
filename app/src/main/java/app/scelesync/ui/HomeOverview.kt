@@ -85,7 +85,7 @@ internal fun HomeOverview(
                 )
             }
         }
-        items(preview, key = Assignment::id, contentType = { "assignment" }) {
+        items(preview, key = Assignment::moduleId, contentType = { "assignment" }) {
             AssignmentRow(
                 it, selected = false, showCourse = true, onSelect = onOpenAssignment, compact = true,
                 passed = it.dueAt?.isBefore(currentTime) == true,
@@ -100,7 +100,8 @@ internal fun HomeOverview(
                 )
             }
         }
-        if (state.showAnnouncementStatus) {
+        val duplicateError = state.error != null && state.error == state.announcementsError
+        if (state.showAnnouncementStatus && !duplicateError) {
             item(key = "announcement-status", contentType = "status") { AnnouncementStatus(state) }
         }
         items(
@@ -216,7 +217,7 @@ internal fun AnnouncementDetail(announcement: Announcement, loadPreviewImage: Pr
                     }
                 }
             }
-            Button(onClick = { openLink(announcement.webUrl) }, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { openLink(announcement.webUrl) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                 Text(stringResource(R.string.open_in_scele))
             }
             if (linkFailed) Text(stringResource(R.string.error_open_link), color = MaterialTheme.colorScheme.error)

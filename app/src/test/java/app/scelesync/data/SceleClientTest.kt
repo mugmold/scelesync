@@ -1,9 +1,15 @@
 package app.scelesync.data
 
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -39,13 +45,58 @@ class SceleClientTest {
 
         val file = "$SCELE_URL/pluginfile.php/5/intro/figure.png"
         val external = "https://example.com/figure.png?token=public-link"
-        assertArrayEquals(image, client.previewImage("session-token", file)?.bytes)
-        assertArrayEquals(image, client.previewImage("session-token", external)?.bytes)
-        assertNull(client.previewImage("session-token", "file:///data/figure.png"))
+        assertArrayEquals(image, (client.previewImage("session-token", file) as PreviewImageResult.Loaded).image.bytes)
+        assertArrayEquals(image, (client.previewImage("session-token", external) as PreviewImageResult.Loaded).image.bytes)
+        assertEquals(PreviewImageResult.Missing, client.previewImage("session-token", "file:///data/figure.png"))
         assertEquals(
             listOf("$SCELE_URL/webservice/pluginfile.php/5/intro/figure.png?token=session-token", file, external),
             requests,
         )
+    }
+
+    @Test
+    fun aSlowImageDoesNotBlockAnApiRequest() = runBlocking {
+        val urls = listOf("https://example.com/slow.png", "$SCELE_URL/pluginfile.php/5/intro/slow.png")
+        for (url in urls) {
+            val imageStarted = CompletableDeferred<Unit>()
+            val releaseImage = CountDownLatch(1)
+            val client = SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val body = if (request.method == "GET") {
+                    imageStarted.complete(Unit)
+                    check(releaseImage.await(10, TimeUnit.SECONDS))
+                    byteArrayOf(1).toResponseBody("image/png".toMediaType())
+                } else {
+                    "[]".toResponseBody("application/json".toMediaType())
+                }
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                    .message("OK").body(body).build()
+            })
+            val image = async { client.previewImage("test-token", url) }
+            try {
+                withTimeout(3_000) {
+                    imageStarted.await()
+                    assertTrue(client.courses("test-token", 42).isEmpty())
+                    assertFalse(image.isCompleted)
+                }
+            } finally {
+                releaseImage.countDown()
+            }
+            assertTrue(image.await() is PreviewImageResult.Loaded)
+        }
+    }
+
+    @Test
+    fun temporaryImageFailureCanUseCacheButADeletedImageCannot() = runBlocking {
+        val client = SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val status = if (request.url.encodedPath == "/slow.png") 502 else 404
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status)
+                .message("Image unavailable").body("".toResponseBody()).build()
+        })
+
+        assertEquals(PreviewImageResult.Unavailable, client.previewImage("token", "https://example.com/slow.png"))
+        assertEquals(PreviewImageResult.Missing, client.previewImage("token", "https://example.com/deleted.png"))
     }
 
     @Test
@@ -217,9 +268,14 @@ class SceleClientTest {
 
     @Test
     fun identifiesRejectedCredentialsFromMoodleLogin() = runBlocking {
-        val client = client { _, _ -> """{"error":"Invalid login","errorcode":"invalidlogin"}""" }
+        var requests = 0
+        val client = client { _, _ ->
+            requests++
+            """{"error":"Invalid login","errorcode":"invalidlogin"}"""
+        }
 
         assertEquals(SceleFailure.CREDENTIALS, failureFrom { client.signIn("student", "wrong-password") })
+        assertEquals(1, requests)
     }
 
     @Test
@@ -235,6 +291,49 @@ class SceleClientTest {
     @Test
     fun rateLimitWithoutRetryAfterUsesLocalCooldown() = runBlocking {
         verifyCooldown(429, null, 60, SceleFailure.RATE_LIMITED)
+    }
+
+    @Test
+    fun retriesLoginOnceWhenTheConnectionDrops() = runBlocking {
+        var requests = 0
+        val client = SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
+            assertEquals("/login/token.php", chain.request().url.encodedPath)
+            if (++requests == 1) throw SocketException("connection reset")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body("""{"token":"test-token"}""".toResponseBody()).build()
+        })
+        assertEquals("test-token", client.signIn("student", "password"))
+        assertEquals(2, requests)
+    }
+
+    @Test
+    fun retriesHtmlResponsesWithHttp200ExactlyOnce() = runBlocking {
+        var requests = 0
+        val client = client { _, _ ->
+            if (++requests == 2) """{"token":"test-token"}""" else "<html><body>Temporary gateway error</body></html>"
+        }
+
+        assertEquals("test-token", client.signIn("student", "password"))
+        assertEquals(2, requests)
+        assertEquals(SceleFailure.SERVICE, failureFrom { client.signIn("student", "password") })
+        assertEquals(4, requests)
+    }
+
+    @Test
+    fun retriesServerErrorsOnceAndStopsIfTheSecondAttemptFails() = runBlocking {
+        var requests = 0
+        val client = SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val status = when (++requests) {
+                1, 3, 4 -> 502
+                else -> 200
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status)
+                .message("Test response").body("[]".toResponseBody()).build()
+        })
+        assertTrue(client.courses("test-token", 42).isEmpty())
+        assertEquals(2, requests)
+        assertEquals(SceleFailure.SERVICE, failureFrom { client.courses("test-token", 42) })
+        assertEquals(4, requests)
     }
 
     @Test
@@ -287,6 +386,163 @@ class SceleClientTest {
         time = start.plusSeconds(waitSeconds)
         assertNull(client.siteNewsForum("test-token"))
         assertEquals(2, requests)
+    }
+
+    @Test
+    fun preservesCourseOutlineOrderAndUsesTheAccountsAccess() = runBlocking {
+        val client = client { _, form ->
+            assertEquals("core_course_get_contents", form["wsfunction"])
+            assertEquals("12", form["courseid"])
+            """
+            [
+              {"id":90,"name":"Start here","modules":[
+                {"id":22,"name":"Practice quiz","modname":"quiz","uservisible":true,"visible":0,
+                 "availabilityinfo":"Available to members of Group A",
+                 "url":"/mod/quiz/view.php?id=22","dates":[{"label":"Closes:","timestamp":120}]},
+                {"id":13,"name":"Survey","modname":"questionnaire","uservisible":0,
+                 "availabilityinfo":"Available after completing the quiz",
+                 "url":"/mod/questionnaire/view.php?id=13","description":"private"},
+                {"id":19,"name":"Hidden file","modname":"resource","visibleoncoursepage":0},
+                {"id":11,"name":"Overview","modname":"label","noviewlink":true,"description":"<b>Overview</b>"}
+              ]},
+              {"id":30,"name":"Later","uservisible":false,"summary":"private","modules":[
+                {"id":85,"name":"Assignment","modname":"assign"}
+              ]},
+              {"id":31,"name":"Hidden","visible":0,"uservisible":false,"modules":[]}
+            ]
+            """.trimIndent()
+        }
+        val outline = client.courseOutline("token", 12)
+        assertEquals(listOf(90L, 30L), outline.sections.map(CourseSection::id))
+        val (quiz, survey, text) = outline.sections.first().activities
+        assertEquals(listOf(22L, 13L, 11L), outline.sections.first().activities.map(CourseActivity::id))
+        assertFalse(quiz.restricted)
+        assertEquals("$SCELE_URL/mod/quiz/view.php?id=22", quiz.webUrl)
+        assertEquals(listOf(CourseActivityDate("Closes", Instant.ofEpochSecond(120))), quiz.dates)
+        assertTrue(survey.restricted)
+        assertEquals("questionnaire", survey.type)
+        assertNull(survey.webUrl)
+        assertEquals("", survey.description)
+        assertNull(text.webUrl)
+        assertEquals("<b>Overview</b>", text.description)
+        val locked = outline.sections.last()
+        assertTrue(locked.restricted)
+        assertEquals("", locked.summary)
+        assertTrue(locked.activities.isEmpty())
+        assertEquals(outline.sections, parseCourseSections(outline.toJson().getJSONArray("sections"), coursePageUrl(12)))
+    }
+
+    @Test
+    fun quizzesUseAccountCloseTimesAndRemoveMissingQuizzesOnlyFromVerifiedCourses() = runBlocking {
+        val first = Course(12, "First", "A")
+        val second = Course(24, "Second", "B")
+        val client = client { _, form ->
+            assertEquals("mod_quiz_get_quizzes_by_courses", form["wsfunction"])
+            assertEquals("12", form["courseids[0]"])
+            assertEquals("24", form["courseids[1]"])
+            """
+            {
+              "quizzes":[
+                {"id":1,"course":12,"coursemodule":53,"name":"Quiz","timeopen":180,"timeclose":240,"intro":"<p>Instructions</p>"},
+                {"id":2,"course":12,"coursemodule":54,"name":"No close date","timeclose":0},
+                {"id":3,"course":12,"coursemodule":55,"name":"Restricted"}
+              ],
+              "warnings":[{"item":"course","itemid":24,"warningcode":"cannotaccesscourse","message":"Unavailable"}]
+            }
+            """.trimIndent()
+        }
+        val feed = client.quizzes("token", listOf(first, second))
+        assertTrue(feed.isPartial)
+        assertEquals(setOf(12L), feed.verifiedCourseIds)
+        val (quiz, withoutClose) = feed.items
+        assertEquals("$SCELE_URL/mod/quiz/view.php?id=53", quiz.webUrl)
+        assertEquals(TrackedActivityKind.Quiz, quiz.kind)
+        assertEquals(Instant.ofEpochSecond(180), quiz.opensAt)
+        assertEquals(Instant.ofEpochSecond(240), quiz.dueAt)
+        assertEquals("<p>Instructions</p>", quiz.instructionsHtml)
+        assertNull(withoutClose.dueAt)
+
+        val oldItems = listOf(
+            quiz.copy(id = 6, moduleId = 56),
+            quiz.copy(id = 7, moduleId = 57, course = second),
+        )
+        assertEquals(listOf(53L, 54L, 57L), feed.reconcileWith(oldItems).map(Assignment::moduleId))
+        assertEquals(listOf(56L), oldItems.retainEnrolledCourses(listOf(first)).map(Assignment::moduleId))
+    }
+
+    @Test
+    fun readsCourseForumThreadsAndRepliesThroughReadEndpoints() = runBlocking {
+        val operations = mutableListOf<String>()
+        val client = client { _, form ->
+            val function = form.getValue("wsfunction")
+            operations += function
+            when (function) {
+                "mod_forum_get_forums_by_courses" -> {
+                    assertEquals("12", form["courseids[0]"])
+                    """[{"id":8,"cmid":70,"intro":"","numdiscussions":9}]"""
+                }
+                "mod_forum_get_forum_discussions" -> {
+                    assertEquals("8", form["forumid"])
+                    assertEquals("0", form["page"])
+                    assertEquals(COURSE_FORUM_PAGE_SIZE.toString(), form["perpage"])
+                    """
+                    {"discussions":[{"id":900,"discussion":82,"name":"First discussion","numreplies":"2",
+                    "created":167,"userfullname":"Course author","pinned":1,"locked":true}],"warnings":[]}
+                    """.trimIndent()
+                }
+                "mod_forum_get_discussion_posts" -> {
+                    assertEquals("82", form["discussionid"])
+                    assertEquals("ASC", form["sortdirection"])
+                    """
+                    {"courseid":12,"forumid":8,"posts":[
+                        {"id":900,"author":{"fullname":"Course author","urls":{"profile":"$SCELE_URL/user/view.php?id=99"}},
+                         "subject":"First discussion","message":"<p>Question</p>","timecreated":167},
+                        {"id":901,"parentid":900,"author":{"fullname":"Reply author"},"message":"<p>Reply</p>",
+                         "attachments":[{"filename":"notes.pdf","fileurl":"$SCELE_URL/webservice/pluginfile.php/8/a/b/notes.pdf?token=test"}]},
+                        {"id":902,"parentid":901,"isdeleted":true,"message":"Private deleted text"}
+                    ],"warnings":[]}
+                    """.trimIndent()
+                }
+                else -> error("Unexpected function $function")
+            }
+        }
+
+        val forum = client.readCourseContent("token", CourseReadRequest.Forum(12, 70)) as CourseReading.Forum
+        assertEquals("", forum.description)
+        val discussion = forum.discussions.single()
+        assertEquals("Course author", discussion.author)
+        assertEquals(82L, discussion.id)
+        assertEquals(2, discussion.replyCount)
+        assertTrue(discussion.pinned && discussion.locked)
+        assertFalse(forum.hasMore)
+
+        val thread = client.readCourseContent("token", CourseReadRequest.Thread(12, 70, discussion.id, forum.forumId))
+            as CourseReading.Thread
+        assertEquals(listOf(900L, 901L, 902L), thread.posts.map(ForumPost::id))
+        assertEquals("Reply author", thread.posts[1].author)
+        assertEquals(900L, thread.posts[1].parentId)
+        assertEquals("<p>Reply</p>", thread.posts[1].html)
+        assertEquals("$SCELE_URL/pluginfile.php/8/a/b/notes.pdf", thread.posts[1].files.single().url)
+        assertTrue(thread.posts[2].deleted)
+        assertEquals("", thread.posts[2].html)
+        assertEquals(
+            listOf("mod_forum_get_forums_by_courses", "mod_forum_get_forum_discussions", "mod_forum_get_discussion_posts"),
+            operations,
+        )
+    }
+
+    @Test
+    fun readsMoodlePageBodyByCourseModule() = runBlocking {
+        val client = client { _, form ->
+            assertEquals("mod_page_get_pages_by_courses", form["wsfunction"])
+            assertEquals("12", form["courseids[0]"])
+            """{"pages":[{"coursemodule":70,"content":"<p>Page content</p>"},{"coursemodule":71}],"warnings":[]}"""
+        }
+        val page = client.readCourseContent("token", CourseReadRequest.Page(12, 70)) as CourseReading.Page
+        assertEquals("<p>Page content</p>", page.html)
+        assertEquals(SceleFailure.ACCESS_DENIED, failureFrom {
+            client.readCourseContent("token", CourseReadRequest.Page(12, 71))
+        })
     }
 
     private suspend fun failureFrom(action: suspend () -> Any?): SceleFailure {

@@ -1,5 +1,6 @@
 package app.scelesync.data
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
@@ -21,7 +22,7 @@ private val EmbeddedImage = Regex("""data:image/(?:png|jpeg|gif|webp);base64,[a-
 private val TextAlignment = Regex("""(?:^|;)\s*text-align\s*:\s*([a-z]+)\s*(?:;|$)""", RegexOption.IGNORE_CASE)
 private val Alignments = setOf("left", "center", "right", "justify", "start", "end")
 
-internal fun moodlePreviewBody(html: String, pageUrl: String): String {
+internal fun moodlePreviewBody(html: String, pageUrl: String, allowProfileLinks: Boolean = true): String {
     val original = Jsoup.parseBodyFragment(html, pageUrl)
     original.body().normalizePreviewStyles()
 
@@ -46,9 +47,14 @@ internal fun moodlePreviewBody(html: String, pageUrl: String): String {
         body.empty().appendElement("div").addClass("plain-text").text(text)
     }
 
+    fun resolveLink(target: String): String? {
+        val url = moodleBrowserUrl(target, pageUrl) ?: return null
+        return url.takeIf { allowProfileLinks || !isMoodleProfile(it) }
+    }
+
     for (anchor in body.select("a[href]")) {
         val target = anchor.attr("href")
-        val url = moodleBrowserUrl(target, pageUrl)
+        val url = resolveLink(target)
         if (url == null) {
             anchor.removeAttr("href")
         } else {
@@ -59,7 +65,7 @@ internal fun moodlePreviewBody(html: String, pageUrl: String): String {
     body.getAllElements()
         .filter { it.closest("a, pre, code, kbd, samp") == null }
         .flatMap(Element::textNodes)
-        .forEach { it.linkPlainUrls(pageUrl) }
+        .forEach { it.linkPlainUrls(::resolveLink) }
 
     for (image in body.select("img")) {
         val source = image.attr("src")
@@ -72,13 +78,21 @@ internal fun moodlePreviewBody(html: String, pageUrl: String): String {
         }
 
         image.attr("src", url)
-        val anchor = image.closest("a")
-        if (anchor == null) {
-            val link = Element("a").attr("href", url)
-            image.replaceWith(link)
-            link.appendChild(image)
-        } else if (!anchor.hasAttr("href")) {
-            anchor.attr("href", url)
+    }
+
+    for (anchor in body.select("a[href]:has(img)")) {
+        val images = anchor.select("img")
+        val destination = imageLinkAddress(anchor.attr("href"))
+        val opensImageSource = destination != null && images.any { imageLinkAddress(it.attr("src")) == destination }
+        val isButton = anchor.hasClass("preview-button")
+        if (opensImageSource || !isButton && anchor.text().isBlank()) {
+            anchor.unwrap()
+        } else if (!isButton) {
+            var tail = anchor
+            for (image in images) {
+                tail.after(image)
+                tail = image
+            }
         }
     }
 
@@ -89,10 +103,10 @@ internal fun moodlePreviewBody(html: String, pageUrl: String): String {
 }
 
 private fun Element.normalizePreviewStyles() {
-    val buttons = select("a.btn").toSet()
+    val buttons = select("a.btn, a[role=button]").toSet()
     val buttonGroups = select("div.d-flex").filter { group -> group.children().any { it in buttons } }.toSet()
 
-    for (element in select("[class], [style], [align]")) {
+    for (element in select("[class], [style], [align], a[role=button]")) {
         val alignment = TextAlignment.find(element.attr("style"))?.groupValues?.get(1)?.lowercase()
             ?: element.attr("align").lowercase().ifBlank {
                 Alignments.firstOrNull { element.hasClass("text-$it") }.orEmpty()
@@ -105,13 +119,22 @@ private fun Element.normalizePreviewStyles() {
     }
 }
 
-private fun TextNode.linkPlainUrls(pageUrl: String) {
+private fun imageLinkAddress(url: String) = url.toHttpUrlOrNull()?.newBuilder()
+    ?.removeAllQueryParameters("forcedownload")?.fragment(null)?.build()
+
+private fun isMoodleProfile(url: String): Boolean {
+    val link = url.toHttpUrlOrNull() ?: return false
+    return link.host == SCELE_URL.toHttpUrlOrNull()?.host &&
+        link.pathSegments.takeLast(2) in listOf(listOf("user", "view.php"), listOf("user", "profile.php"))
+}
+
+private fun TextNode.linkPlainUrls(resolve: (String) -> String?) {
     val text = wholeText
     var offset = 0
 
     for (match in PlainUrl.findAll(text)) {
         val label = match.value.trimEnd('.', ',', ';', ':', '!', '?')
-        val url = moodleBrowserUrl(label, pageUrl) ?: continue
+        val url = resolve(label) ?: continue
 
         before(TextNode(text.substring(offset, match.range.first)))
         before(Element("a").attr("href", url).text(url))

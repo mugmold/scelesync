@@ -1,14 +1,6 @@
 package app.scelesync.ui
 
 import android.text.Html
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,15 +15,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -44,24 +32,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
+import app.scelesync.data.TrackedActivityKind
 import app.scelesync.data.Assignment
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
@@ -69,16 +54,10 @@ import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.delay
 
 private val DateLabel = DateTimeFormatter.ofPattern("EEE, MMM d, uuuu", Locale.ENGLISH)
 private val TimeLabel = DateTimeFormatter.ofPattern("HH:mm z", Locale.ENGLISH)
 private val SyncLabel = DateTimeFormatter.ofPattern("MMM d, HH:mm z", Locale.ENGLISH)
-private val RetryHintDuration = 20.seconds
-private const val SyncSuccessDurationMs = 800L
-
-private enum class SyncIcon { Refresh, Syncing, Success }
 
 @Composable
 internal fun AssignmentList(
@@ -129,8 +108,8 @@ internal fun AssignmentList(
                     )
                 }
             }
-            items(recent, key = Assignment::id, contentType = { "assignment" }) { assignment ->
-                AssignmentRow(assignment, selectedId == assignment.id, showCourse, onSelect, passed = true)
+            items(recent, key = Assignment::moduleId, contentType = { "assignment" }) { assignment ->
+                AssignmentRow(assignment, selectedId == assignment.moduleId, showCourse, onSelect, passed = true)
             }
         }
         if (groupRecent && main.isNotEmpty()) {
@@ -142,9 +121,9 @@ internal fun AssignmentList(
                 )
             }
         }
-        items(main, key = Assignment::id, contentType = { "assignment" }) { assignment ->
+        items(main, key = Assignment::moduleId, contentType = { "assignment" }) { assignment ->
             AssignmentRow(
-                assignment, selectedId == assignment.id, showCourse, onSelect,
+                assignment, selectedId == assignment.moduleId, showCourse, onSelect,
                 passed = assignment.dueAt?.isBefore(currentTime) == true,
             )
         }
@@ -160,41 +139,6 @@ internal fun SyncHeader(
     needsRetry: Boolean,
 ) {
     var showAccount by remember { mutableStateOf(false) }
-    val syncing = state.busy || state.loadingMoreAnnouncements
-    val retryHintAt = state.retryHintAt
-    val highlighted = needsRetry && retryHintAt != null
-    var showRetryCaption by remember(highlighted, retryHintAt) {
-        mutableStateOf(highlighted && retryHintAt.elapsedNow() < RetryHintDuration)
-    }
-    LaunchedEffect(highlighted, retryHintAt) {
-        if (highlighted) {
-            delay(RetryHintDuration - retryHintAt.elapsedNow())
-            showRetryCaption = false
-        }
-    }
-    var wasSyncing by remember { mutableStateOf(syncing) }
-    var showSuccess by remember { mutableStateOf(false) }
-    val syncJustSucceeded = !syncing && !needsRetry && (wasSyncing || showSuccess)
-
-    LaunchedEffect(syncing, needsRetry) {
-        val completed = wasSyncing && !syncing && !needsRetry
-        wasSyncing = syncing
-        showSuccess = completed
-        if (completed) {
-            delay(SyncSuccessDurationMs)
-            showSuccess = false
-        }
-    }
-
-    val colors = MaterialTheme.colorScheme
-    val syncBackground by animateColorAsState(
-        if (highlighted) {
-            colors.primary.copy(alpha = 0.16f).compositeOver(colors.surface)
-        } else {
-            colors.surface
-        },
-        label = "Sync button background",
-    )
     Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -211,57 +155,12 @@ internal fun SyncHeader(
                 )
             }
         }
-        Surface(
-            onClick = onRefresh,
-            enabled = !syncing,
-            shape = CircleShape,
-            color = if (syncJustSucceeded) colors.surface else syncBackground,
-        ) {
-            Row(
-                Modifier.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val tint = if (highlighted) colors.primary else colors.onSurface
-                Crossfade(
-                    targetState = when {
-                        syncing -> SyncIcon.Syncing
-                        syncJustSucceeded -> SyncIcon.Success
-                        else -> SyncIcon.Refresh
-                    },
-                    modifier = Modifier.size(24.dp),
-                    animationSpec = tween(180),
-                    label = "sync icon",
-                ) { icon ->
-                    when (icon) {
-                        SyncIcon.Syncing -> LoadingRing(Modifier.size(24.dp), label = stringResource(R.string.syncing))
-                        SyncIcon.Success -> Icon(
-                            Icons.Default.Check,
-                            contentDescription = stringResource(R.string.sync_complete),
-                            tint = colors.primary,
-                        )
-                        SyncIcon.Refresh -> Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.refresh),
-                            tint = tint,
-                        )
-                    }
-                }
-                AnimatedVisibility(
-                    visible = showRetryCaption,
-                    enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
-                    exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
-                ) {
-                    Text(
-                        stringResource(R.string.retry),
-                        Modifier.padding(start = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                        color = tint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-        }
+        SyncButton(
+            syncing = state.busy || state.loadingMoreAnnouncements,
+            needsRetry = needsRetry,
+            retryHintAt = state.retryHintAt,
+            onRefresh = onRefresh,
+        )
         Box {
             IconButton(onClick = { showAccount = true }) {
                 Icon(Icons.Default.AccountCircle, contentDescription = stringResource(R.string.account))
@@ -333,7 +232,7 @@ internal fun AssignmentRow(
     val course = remember(assignment.course) { assignment.course.title.sceleText() }
     Surface(
         selected = selected,
-        onClick = { onSelect(assignment.id) },
+        onClick = { onSelect(assignment.moduleId) },
         shape = MaterialTheme.shapes.medium,
         color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         else MaterialTheme.colorScheme.surfaceContainer,
@@ -344,9 +243,8 @@ internal fun AssignmentRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                Icons.AutoMirrored.Filled.List,
-                contentDescription = null,
+            ActivityTypeIcon(
+                assignment.kind.module,
                 tint = if (selected) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -428,18 +326,19 @@ internal fun AssignmentDetail(assignment: Assignment, loadPreviewImage: PreviewI
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    stringResource(R.string.assignment),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelLarge,
-                )
+                ActivityTypeIcon(assignment.kind.module, tint = MaterialTheme.colorScheme.primary)
                 Text(
                     title,
                     modifier = Modifier.semantics { heading() },
                     style = MaterialTheme.typography.headlineMedium,
                 )
             }
-            DuePanel(assignment.dueAt)
+            if (assignment.kind == TrackedActivityKind.Quiz) {
+                assignment.opensAt?.let { DuePanel(it, R.string.quiz_opens) }
+                assignment.dueAt?.let { DuePanel(it, R.string.quiz_closes) }
+            } else {
+                DuePanel(assignment.dueAt, R.string.due)
+            }
             if (assignment.instructionsHtml.isNotBlank()) {
                 DetailSection(stringResource(R.string.instructions)) {
                     MoodlePreview(assignment.instructionsHtml, assignment.webUrl, loadPreviewImage, openInBrowser)
@@ -463,7 +362,7 @@ internal fun AssignmentDetail(assignment: Assignment, loadPreviewImage: PreviewI
             }
             Button(
                 onClick = { openInBrowser(assignment.webUrl) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
                 Text(stringResource(R.string.open_in_scele))
             }
@@ -475,7 +374,7 @@ internal fun AssignmentDetail(assignment: Assignment, loadPreviewImage: PreviewI
 }
 
 @Composable
-private fun DuePanel(dueAt: Instant?) {
+private fun DuePanel(dueAt: Instant?, label: Int) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -489,7 +388,7 @@ private fun DuePanel(dueAt: Instant?) {
             Icon(Icons.Default.DateRange, contentDescription = null)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    stringResource(R.string.due),
+                    stringResource(label),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -500,7 +399,7 @@ private fun DuePanel(dueAt: Instant?) {
 }
 
 @Composable
-private fun localDeadline(instant: Instant?): String {
+internal fun localDeadline(instant: Instant?): String {
     val deadline: ZonedDateTime = instant?.atZone(LocalTimeZone.current) ?: return stringResource(R.string.no_due)
     return stringResource(R.string.due_at, DateLabel.format(deadline), TimeLabel.format(deadline))
 }

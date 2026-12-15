@@ -1,7 +1,9 @@
 package app.scelesync.ui
 
 import android.graphics.Bitmap
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -43,6 +45,7 @@ import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodlePreviewBody
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -62,10 +65,16 @@ private val EmptyImageBytes by lazy {
 }
 
 @Composable
-internal fun MoodlePreview(html: String, pageUrl: String, loadImage: PreviewImageLoader, onOpen: (String) -> Unit) {
-    var body by remember(html, pageUrl) { mutableStateOf<String?>(null) }
-    LaunchedEffect(html, pageUrl) {
-        body = withContext(Dispatchers.Default) { moodlePreviewBody(html, pageUrl) }
+internal fun MoodlePreview(
+    html: String,
+    pageUrl: String,
+    loadImage: PreviewImageLoader,
+    onOpen: (String) -> Unit,
+    allowProfileLinks: Boolean = true,
+) {
+    var body by remember(html, pageUrl, allowProfileLinks) { mutableStateOf<String?>(null) }
+    LaunchedEffect(html, pageUrl, allowProfileLinks) {
+        body = withContext(Dispatchers.Default) { moodlePreviewBody(html, pageUrl, allowProfileLinks) }
     }
     val content = body
     if (content?.isBlank() == true) return
@@ -143,6 +152,7 @@ private fun PreviewWebView(
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 isVerticalScrollBarEnabled = false
                 overScrollMode = View.OVER_SCROLL_NEVER
+                setOnTouchListener(PreviewDragListener(ViewConfiguration.get(context).scaledTouchSlop / 2f))
 
                 settings.apply {
                     javaScriptEnabled = false
@@ -217,6 +227,35 @@ private fun PreviewWebView(
     )
 }
 
+private class PreviewDragListener(private val slop: Float) : View.OnTouchListener {
+    private var startX = 0f
+    private var startY = 0f
+    private var directionDecided = false
+
+    override fun onTouch(view: View, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = event.rawX
+                startY = event.rawY
+                directionDecided = false
+            }
+            MotionEvent.ACTION_MOVE -> if (!directionDecided) {
+                val dx = abs(event.rawX - startX)
+                val dy = abs(event.rawY - startY)
+                if (maxOf(dx, dy) >= slop) {
+                    directionDecided = true
+                    // claim sideways drags before the surrounding page reaches its scroll threshold
+                    if (dx > dy * 0.85f) view.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                view.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+        return false
+    }
+}
+
 private fun previewDocument(body: String, colors: ColorScheme): String = """
     <!doctype html>
     <html>
@@ -252,13 +291,29 @@ private fun previewDocument(body: String, colors: ColorScheme): String = """
         .preview-align-justify { text-align: justify; }
         .preview-align-start { text-align: start; }
         .preview-align-end { text-align: end; }
-        .preview-actions { display: flex; flex-direction: column; gap: 0.55em; margin: 0 0 1.15em; }
-        .preview-button { display: inline-block; padding: 0.55em 0.8em; border-radius: 8px; }
-        .preview-button { color: ${colors.onPrimary.css()}; background: ${colors.primary.css()}; text-align: center; font-weight: 600; text-decoration: none; }
-        @media (min-width: 720px) {
-          .preview-actions { flex-direction: row; }
-          .preview-actions > .preview-button { flex: 1; }
+        .preview-actions {
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: center;
+          align-items: center;
+          gap: 0.55em;
+          margin: 0 0 1.15em;
         }
+        .preview-button {
+          display: block;
+          width: fit-content;
+          max-width: 100%;
+          box-sizing: border-box;
+          margin-inline: auto;
+          padding: 0.55em 0.8em;
+          border-radius: 8px;
+          color: ${colors.onPrimary.css()};
+          background: ${colors.primary.css()};
+          text-align: center;
+          font-weight: 600;
+          text-decoration: none;
+        }
+        .preview-actions > .preview-button { min-inline-size: min(100%, 10em); margin: 0; }
         strong, b { font-weight: 700; }
         img { display: inline-block; max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }
         p.preview-image-row { line-height: 0; margin-bottom: 0; }
@@ -268,10 +323,16 @@ private fun previewDocument(body: String, colors: ColorScheme): String = """
         pre, code, kbd, samp { font-family: ui-monospace, monospace; }
         pre, code, kbd { background: ${colors.surfaceContainer.css()}; border-radius: 6px; }
         code, kbd { padding: 0.12em 0.28em; }
-        pre { overflow-x: auto; padding: 0.8em; }
+        pre { padding: 0.8em; }
         pre code { padding: 0; }
         hr { border: 0; border-top: 1px solid ${colors.outlineVariant.css()}; margin: 1em 0; }
-        .table-scroll { max-width: 100%; overflow-x: auto; }
+        pre, .table-scroll {
+          max-width: 100%;
+          overflow-x: auto;
+          overflow-y: hidden;
+          overscroll-behavior-x: contain;
+        }
+        .table-scroll { touch-action: pan-x; }
         table { width: 100%; border-collapse: collapse; font-size: 0.94em; }
         th, td { min-width: 5.5em; padding: 0.55em 0.65em; border: 1px solid ${colors.outlineVariant.css()}; text-align: start; vertical-align: top; overflow-wrap: normal; }
         th, tbody tr:nth-child(even) { background: ${colors.surfaceContainer.css()}; }

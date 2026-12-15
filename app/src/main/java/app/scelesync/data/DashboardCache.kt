@@ -19,6 +19,7 @@ internal data class DashboardSnapshot(
     val news: AnnouncementArchive = AnnouncementArchive(),
     val announcementsSyncedAt: Instant? = null,
     val dashboardSyncedAt: Instant? = null,
+    val courseOutlines: Map<Long, CourseOutline> = emptyMap(),
 )
 
 internal class DashboardCache(noBackupDirectory: File) {
@@ -52,6 +53,9 @@ internal class DashboardCache(noBackupDirectory: File) {
                 snapshot.assignments.forEach { put(it.toJson()) }
             })
             .put("news", snapshot.news.firstPageOnly().toJson())
+            .put("courseOutlines", JSONArray(snapshot.courseOutlines.map { (id, outline) ->
+                outline.toJson().put("courseId", id)
+            }))
         file.write(json.toString().encodeToByteArray())
     }
 
@@ -79,6 +83,13 @@ internal class DashboardCache(noBackupDirectory: File) {
             ),
             announcementsSyncedAt = epoch("announcementsSyncedAt"),
             dashboardSyncedAt = epoch("dashboardSyncedAt"),
+            courseOutlines = optJSONArray("courseOutlines")?.objects().orEmpty().associate { outline ->
+                val id = outline.getLong("courseId")
+                id to CourseOutline(
+                    parseCourseSections(outline.getJSONArray("sections"), coursePageUrl(id)),
+                    Instant.ofEpochSecond(outline.getLong("syncedAt")),
+                )
+            }.filterKeys { it in courseIndex },
         )
     }
 
@@ -91,6 +102,8 @@ internal class DashboardCache(noBackupDirectory: File) {
         .put("updatedAt", updatedAt?.epochSecond)
         .put("instructionsHtml", instructionsHtml)
         .put("attachments", attachments.toJson())
+        .put("kind", kind.name)
+        .put("opensAt", opensAt?.epochSecond)
 
     private fun JSONObject.toAssignment(course: Course): Assignment = Assignment(
         id = getLong("id"),
@@ -101,6 +114,9 @@ internal class DashboardCache(noBackupDirectory: File) {
         updatedAt = epoch("updatedAt"),
         instructionsHtml = getString("instructionsHtml"),
         attachments = attachments(),
+        kind = TrackedActivityKind.entries.firstOrNull { it.name == optString("kind") }
+            ?: TrackedActivityKind.Assignment,
+        opensAt = epoch("opensAt"),
     )
 
     private fun Announcement.toJson(): JSONObject = JSONObject()
