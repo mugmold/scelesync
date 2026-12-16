@@ -20,6 +20,9 @@ internal data class DashboardSnapshot(
     val announcementsSyncedAt: Instant? = null,
     val dashboardSyncedAt: Instant? = null,
     val courseOutlines: Map<Long, CourseOutline> = emptyMap(),
+    val calendarSchedules: List<CalendarSchedule> = emptyList(),
+    val gradeOverview: GradeOverview? = null,
+    val gradeReports: Map<Long, CourseGradeReport> = emptyMap(),
 )
 
 internal class DashboardCache(noBackupDirectory: File) {
@@ -52,9 +55,14 @@ internal class DashboardCache(noBackupDirectory: File) {
             .put("assignments", JSONArray().apply {
                 snapshot.assignments.forEach { put(it.toJson()) }
             })
-            .put("news", snapshot.news.firstPageOnly().toJson())
+            .put("news", snapshot.news.toJson())
             .put("courseOutlines", JSONArray(snapshot.courseOutlines.map { (id, outline) ->
                 outline.toJson().put("courseId", id)
+            }))
+            .put("calendarSchedules", JSONArray(snapshot.calendarSchedules.map(CalendarSchedule::toJson)))
+            .put("gradeOverview", snapshot.gradeOverview?.toJson())
+            .put("gradeReports", JSONArray(snapshot.gradeReports.map { (courseId, report) ->
+                report.toJson().put("courseId", courseId)
             }))
         file.write(json.toString().encodeToByteArray())
     }
@@ -89,6 +97,12 @@ internal class DashboardCache(noBackupDirectory: File) {
                     parseCourseSections(outline.getJSONArray("sections"), coursePageUrl(id)),
                     Instant.ofEpochSecond(outline.getLong("syncedAt")),
                 )
+            }.filterKeys { it in courseIndex },
+            calendarSchedules = optJSONArray("calendarSchedules")?.objects().orEmpty()
+                .map(JSONObject::toCalendarSchedule).filter { it.courseId in courseIndex },
+            gradeOverview = optJSONObject("gradeOverview")?.toGradeOverview(),
+            gradeReports = optJSONArray("gradeReports")?.objects().orEmpty().associate {
+                it.getLong("courseId") to it.toCourseGradeReport()
             }.filterKeys { it in courseIndex },
         )
     }
@@ -159,7 +173,7 @@ internal class DashboardCache(noBackupDirectory: File) {
                 savedCursor != null || (forum?.total ?: 0) > firstPage.length(),
             ),
             firstPagePartial = optBoolean("firstPagePartial", optBoolean("partial")),
-        ).firstPageOnly()
+        )
     }
 
     private fun JSONObject.optionalInt(key: String): Int? = if (isNull(key)) null else getInt(key)

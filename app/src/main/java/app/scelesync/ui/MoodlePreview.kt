@@ -14,6 +14,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
@@ -33,7 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
@@ -95,6 +97,11 @@ internal fun MoodlePreview(
     Box(Modifier.fillMaxWidth().heightIn(min = 24.dp)) {
         if (document != null && status != PreviewStatus.Failed) {
             key(document) {
+                val opacity by animateFloatAsState(
+                    targetValue = if (status == PreviewStatus.Ready) 1f else 0f,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "preview reveal",
+                )
                 PreviewWebView(
                     document = document,
                     loadImage = loadImage,
@@ -102,7 +109,7 @@ internal fun MoodlePreview(
                     onReady = { if (status == PreviewStatus.Loading) status = PreviewStatus.Ready },
                     onError = { status = PreviewStatus.Failed },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp)
-                        .alpha(if (status == PreviewStatus.Ready) 1f else 0f),
+                        .graphicsLayer { alpha = opacity },
                 )
             }
         }

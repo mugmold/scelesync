@@ -50,15 +50,16 @@ import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.data.Course
 import app.scelesync.data.CourseActivity
+import app.scelesync.data.CourseActivityDate
 import app.scelesync.data.CourseOutline
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.coursePageUrl
+import java.util.Locale
 import org.jsoup.nodes.Element
 
 internal enum class CourseMode(val label: Int) {
     CONTENTS(R.string.course_contents),
     DEADLINES(R.string.deadlines),
-    ASSIGNMENTS(R.string.all_assignments),
 }
 
 @Composable
@@ -127,7 +128,7 @@ internal fun CourseContentsScreen(
 
         visibleSections.forEach { section ->
             item(key = "section-${section.id}", contentType = "section") {
-                Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.animateItem().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text(
                         section.title.sceleText(),
@@ -147,7 +148,8 @@ internal fun CourseContentsScreen(
                 Surface(
                     onClick = { onOpenActivity(activity.id) },
                     enabled = !activity.restricted,
-                    modifier = Modifier.fillMaxWidth().padding(start = (activity.indent * 8).dp),
+                    modifier = Modifier.animateItem().fillMaxWidth().padding(start = (activity.indent * 8).dp)
+                        .revealContentChange(Triple(activity.title, activity.type, activity.restriction.takeIf { activity.restricted })),
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
@@ -229,6 +231,8 @@ private fun RestrictionNotice(reason: String) {
     }
 }
 
+private val OpeningDateLabels = setOf("opened", "opens", "start", "starts", "started", "start date")
+
 private val PreviewImageExtensions = setOf("avif", "gif", "jpeg", "jpg", "png", "webp")
 
 @Composable
@@ -269,11 +273,8 @@ internal fun CourseContentDetail(
                 )
             }
         }
-        items(activity?.dates.orEmpty()) { date ->
-            Text(
-                stringResource(R.string.activity_date, date.label, localDeadline(date.time)),
-                style = MaterialTheme.typography.bodyMedium,
-            )
+        if (!activity?.dates.isNullOrEmpty()) {
+            item { ActivityScheduleDates(activity.dates) }
         }
         if (html.isNotBlank()) {
             item {
@@ -308,6 +309,25 @@ internal fun CourseContentDetail(
                 }
                 if (linkFailed) Text(stringResource(R.string.error_open_link), color = MaterialTheme.colorScheme.error)
             }
+        }
+    }
+}
+
+@Composable
+internal fun ActivityScheduleDates(dates: List<CourseActivityDate>) {
+    if (dates.isEmpty()) return
+    val now = rememberCurrentTime()
+    val visible = dates.filter { date ->
+        date.time > now || date.label.lowercase(Locale.ROOT) !in OpeningDateLabels
+    }.sortedBy { it.time }
+    if (visible.isEmpty()) return
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        visible.forEach { date ->
+            Text(
+                stringResource(R.string.activity_date, date.label, localDeadline(date.time)),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
 }

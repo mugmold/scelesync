@@ -26,6 +26,7 @@ internal data class CourseActivity(
     val indent: Int,
     val dates: List<CourseActivityDate>,
     val files: List<AssignmentAttachment>,
+    val instanceId: Long = 0,
 )
 
 internal data class CourseActivityDate(val label: String, val time: Instant)
@@ -63,6 +64,7 @@ private fun JSONObject.toActivity(courseUrl: String): CourseActivity {
         restricted = restricted,
         restriction = restriction,
         indent = optInt("indent").coerceIn(0, 3),
+        instanceId = optLong("instance"),
         dates = if (restricted) emptyList() else optJSONArray("dates")?.entries().orEmpty().mapNotNull { date ->
             val time = date.optLong("timestamp").takeIf { it > 0 } ?: return@mapNotNull null
             CourseActivityDate(date.text("label").trim().trimEnd(':'), Instant.ofEpochSecond(time))
@@ -87,6 +89,7 @@ internal fun CourseOutline.toJson(): JSONObject = JSONObject()
                 JSONObject().put("id", activity.id)
                     .put("name", activity.title)
                     .put("modname", activity.type)
+                    .put("instance", activity.instanceId)
                     .put("description", activity.description)
                     .put("url", activity.webUrl)
                     .put("uservisible", !activity.restricted)

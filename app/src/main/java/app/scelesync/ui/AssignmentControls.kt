@@ -59,7 +59,7 @@ internal val AssignmentFiltersSaver = listSaver<AssignmentFilters, String>(
 private val ShortDate = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.ENGLISH)
 
 @Composable
-internal fun AssignmentControls(
+internal fun DeadlineControls(
     course: Course?,
     courseMode: CourseMode,
     filters: AssignmentFilters,

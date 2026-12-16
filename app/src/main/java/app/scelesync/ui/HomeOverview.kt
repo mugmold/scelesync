@@ -38,10 +38,10 @@ import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.Announcement
-import app.scelesync.data.Assignment
+import app.scelesync.data.Deadline
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
-import app.scelesync.data.recentDeadlinePreview
+import app.scelesync.data.recentDeadlineRows
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -52,16 +52,16 @@ private val PublishedDate = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.EN
 @Composable
 internal fun HomeOverview(
     state: SceleUiState.SignedIn,
-    recentDeadlines: List<Assignment>,
+    recentDeadlines: List<Deadline>,
     currentTime: Instant,
     listState: LazyListState,
-    onOpenAssignment: (Long) -> Unit,
+    onOpenDeadline: (String) -> Unit,
     onOpenAnnouncement: (Long) -> Unit,
     onViewDeadlines: () -> Unit,
     onViewAnnouncements: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val preview = remember(recentDeadlines, currentTime) { recentDeadlines.recentDeadlinePreview(currentTime) }
+    val preview = remember(recentDeadlines, currentTime) { recentDeadlines.recentDeadlineRows(currentTime) }
     LazyColumn(
         state = listState,
         modifier = modifier,
@@ -80,15 +80,16 @@ internal fun HomeOverview(
                 FeedStatus(
                     state,
                     emptyLabel = R.string.no_recent_deadlines.takeIf { recentDeadlines.isEmpty() },
-                    loadingLabel = R.string.fetching_assignments,
+                    loadingLabel = R.string.fetching_deadlines,
                     showPartial = true,
                 )
             }
         }
-        items(preview, key = Assignment::moduleId, contentType = { "assignment" }) {
-            AssignmentRow(
-                it, selected = false, showCourse = true, onSelect = onOpenAssignment, compact = true,
-                passed = it.dueAt?.isBefore(currentTime) == true,
+        items(preview, key = Deadline::key, contentType = { "deadline" }) {
+            DeadlineRow(
+                it, selected = false, showCourse = true, onSelect = onOpenDeadline, currentTime = currentTime, compact = true,
+                passed = it.dueAt.isBefore(currentTime),
+                modifier = Modifier.animateItem(),
             )
         }
         item(key = "announcements", contentType = "heading") {
@@ -109,7 +110,7 @@ internal fun HomeOverview(
             key = { "announcement-${it.id}" },
             contentType = { "announcement" },
         ) {
-            AnnouncementRow(it, onOpenAnnouncement)
+            AnnouncementRow(it, onOpenAnnouncement, Modifier.animateItem())
         }
     }
 }
@@ -143,7 +144,7 @@ internal fun AnnouncementsScreen(
             item(key = "status", contentType = "status") { AnnouncementStatus(state) }
         }
         items(state.announcements, key = Announcement::id, contentType = { "announcement" }) {
-            AnnouncementRow(it, onOpen)
+            AnnouncementRow(it, onOpen, Modifier.animateItem())
         }
         if (state.news.nextPage != null) {
             item(key = "load-more", contentType = "footer") {
@@ -262,11 +263,11 @@ private fun AnnouncementStatus(state: SceleUiState.SignedIn) {
 }
 
 @Composable
-private fun AnnouncementRow(announcement: Announcement, onOpen: (Long) -> Unit) {
+private fun AnnouncementRow(announcement: Announcement, onOpen: (Long) -> Unit, modifier: Modifier) {
     val title = remember(announcement.title) { announcement.title.sceleText() }
     Surface(
         onClick = { onOpen(announcement.id) },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().revealContentChange(title to announcement.publishedAt),
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = MaterialTheme.shapes.medium,
     ) {

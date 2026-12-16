@@ -37,6 +37,8 @@ import org.json.JSONTokener
 
 private const val SITE_COURSE_ID = 1L
 private const val FORUM_SORT_CREATED_DESC = 3
+private val StudentOpeningEventTypes = setOf("open", "start")
+private val StudentDeadlineEventTypes = setOf("due", "close", "cutoff", "end")
 private const val LOGIN_OPERATION = "login"
 private const val MIN_REQUEST_GAP_MS = 350L
 private const val DEFAULT_RETRY_DELAY_SECONDS = 60L
@@ -225,6 +227,125 @@ internal class SceleClient(
         result.activityFeed(items, coursesById.keys, verifiedCourses)
     }
 
+    suspend fun calendarSchedules(token: String, courses: List<Course>): List<CalendarSchedule> = network {
+        if (courses.isEmpty()) return@network emptyList()
+        val result = call(token, "core_calendar_get_calendar_events") {
+            courses.forEachIndexed { index, course -> add("events[courseids][$index]", course.id.toString()) }
+            add("options[timestart]", "1")
+            add("options[siteevents]", "0")
+            add("options[userevents]", "1")
+            add("options[ignorehidden]", "1")
+        } as? JSONObject ?: serviceError()
+        if (result.optJSONArray("warnings")?.length()?.let { it > 0 } == true) serviceError()
+        val enrolled = courses.mapTo(HashSet(), Course::id)
+        val events = result.getJSONArray("events").objects().filter {
+            it.optInt("visible", 1) != 0 && it.optBoolean("visible", true)
+        }
+        val openings = events.filter { it.optString("eventtype") in StudentOpeningEventTypes }
+            .groupBy { Triple(it.optLong("courseid"), it.optString("modulename"), it.optLong("instance")) }
+        val deadlines = events.mapNotNull { event ->
+            val module = event.nonBlank("modulename") ?: return@mapNotNull null
+            val courseId = event.getLong("courseid")
+            val dueAt = event.timestamp("timestart") ?: return@mapNotNull null
+            // assignments and quizzes use their own endpoints, including the student's overrides
+            if (module == "assign" || module == "quiz" || courseId !in enrolled ||
+                event.optString("eventtype") !in StudentDeadlineEventTypes
+            ) return@mapNotNull null
+
+            val instanceId = event.optLong("instance")
+            val opensAt = openings[Triple(courseId, module, instanceId)].orEmpty()
+                .mapNotNull { it.timestamp("timestart") }.filter { it <= dueAt }.maxOrNull()
+            CalendarSchedule(
+                event.getLong("id"), courseId, instanceId, module, event.getString("name"),
+                dueAt, event.timestamp("timemodified"), event.nonBlank("description").orEmpty(), opensAt,
+            )
+        }
+        val forumDeadlines = forums(token, courses.map(Course::id)).mapNotNull { forum ->
+            val dueAt = forum.timestamp("duedate") ?: forum.timestamp("cutoffdate") ?: return@mapNotNull null
+            val courseId = forum.getLong("course")
+            if (courseId !in enrolled) return@mapNotNull null
+            val forumId = forum.getLong("id")
+            val opensAt = openings[Triple(courseId, "forum", forumId)].orEmpty()
+                .mapNotNull { it.timestamp("timestart") }.filter { it <= dueAt }.maxOrNull()
+            CalendarSchedule(
+                forumId, courseId, forumId, "forum", forum.getString("name"), dueAt,
+                forum.timestamp("timemodified"), forum.nonBlank("intro").orEmpty(), opensAt, forum.getLong("cmid"),
+            )
+        }
+        val scheduledDeadlines = (forumDeadlines + deadlines).distinctBy { event ->
+            Triple(event.courseId, event.module to event.instanceId, event.dueAt)
+        }
+        val scheduledActivities = scheduledDeadlines.mapTo(HashSet()) { event ->
+            Triple(event.courseId, event.module, event.instanceId)
+        }
+        val openingOnly = openings.flatMap { (activity, events) ->
+            val (courseId, module, instanceId) = activity
+            if (activity in scheduledActivities || courseId !in enrolled || instanceId <= 0 ||
+                module.isBlank() || module == "assign" || module == "quiz"
+            ) return@flatMap emptyList()
+            events.mapNotNull { event ->
+                val opensAt = event.timestamp("timestart") ?: return@mapNotNull null
+                CalendarSchedule(
+                    event.getLong("id"), courseId, instanceId, module, event.getString("name"),
+                    null, event.timestamp("timemodified"), event.nonBlank("description").orEmpty(), opensAt,
+                )
+            }
+        }
+        scheduledDeadlines + openingOnly
+    }
+
+    suspend fun gradeOverview(token: String, accountId: Long): GradeOverview = network {
+        val result = call(token, "gradereport_overview_get_course_grades") {
+            add("userid", accountId.toString())
+        } as? JSONObject ?: serviceError()
+        if (result.optJSONArray("warnings")?.length()?.let { it > 0 } == true) serviceError()
+        val totals = result.getJSONArray("grades").objects().associate { row ->
+            row.getLong("courseid") to row.getString("grade")
+        }
+        GradeOverview(totals, now())
+    }
+
+    suspend fun gradeReport(token: String, accountId: Long, courseId: Long): CourseGradeReport = network {
+        val result = call(token, "gradereport_user_get_grade_items") {
+            add("userid", accountId.toString())
+            add("courseid", courseId.toString())
+        } as? JSONObject ?: serviceError()
+        if (result.optJSONArray("warnings")?.length()?.let { it > 0 } == true) serviceError()
+        val report = result.getJSONArray("usergrades").objects().firstOrNull { row ->
+            row.optLong("userid") == accountId
+        } ?: accessDenied()
+        val items = report.getJSONArray("gradeitems").objects()
+            .filterNot { it.optBoolean("gradeishidden") || it.optInt("gradeishidden") == 1 }
+            .map { row ->
+                GradeItem(
+                    row.getLong("id"), row.nonBlank("itemname").orEmpty(), row.getString("itemtype"),
+                    row.nonBlank("itemmodule").orEmpty(), row.nonBlank("gradeformatted").orEmpty(),
+                    row.nonBlank("rangeformatted").orEmpty(), row.nonBlank("percentageformatted").orEmpty(),
+                    row.nonBlank("feedback").orEmpty(),
+                    row.optLong("categoryid").takeIf { it > 0 },
+                    row.optLong("iteminstance").takeIf { it > 0 && row.optString("itemtype") in setOf("category", "course") },
+                )
+            }
+        val categorized = items.any { it.type == "category" } || items.mapNotNull(GradeItem::categoryId).distinct().size > 1
+        val categories = if (categorized) {
+            try {
+                val table = call(token, "gradereport_user_get_grades_table") {
+                    add("userid", accountId.toString())
+                    add("courseid", courseId.toString())
+                } as? JSONObject ?: serviceError()
+                val rows = table.optJSONArray("tables")?.objects().orEmpty()
+                    .firstOrNull { it.optLong("userid") == accountId }?.optJSONArray("tabledata")
+                rows?.let(::gradeCategories).orEmpty()
+            } catch (_: SceleException) {
+                // The table supplies labels only; the grade items already verified access.
+                emptyMap()
+            }
+        } else {
+            emptyMap()
+        }
+        CourseGradeReport(items, now(), categories)
+    }
+
     suspend fun siteNewsForum(token: String): SiteNewsForum? = network {
         val forums = forums(token, SITE_COURSE_ID)
         val forum = forums.firstOrNull { it.optString("type") == "news" }
@@ -325,9 +446,11 @@ internal class SceleClient(
         }
     }
 
-    private suspend fun forums(token: String, courseId: Long): List<JSONObject> {
+    private suspend fun forums(token: String, courseId: Long): List<JSONObject> = forums(token, listOf(courseId))
+
+    private suspend fun forums(token: String, courseIds: List<Long>): List<JSONObject> {
         val result = call(token, "mod_forum_get_forums_by_courses") {
-            add("courseids[0]", courseId.toString())
+            courseIds.forEachIndexed { index, courseId -> add("courseids[$index]", courseId.toString()) }
         } as? JSONArray ?: serviceError()
         return result.objects()
     }
@@ -427,7 +550,8 @@ internal class SceleClient(
         moduleId = getLong("cmid"),
         title = getString("name"),
         course = course,
-        dueAt = timestamp("duedate"),
+        dueAt = timestamp("duedate") ?: timestamp("cutoffdate"),
+        opensAt = timestamp("allowsubmissionsfromdate"),
         updatedAt = timestamp("timemodified"),
         instructionsHtml = nonBlank("intro").orEmpty(),
         attachments = moodleAttachments("introattachments"),

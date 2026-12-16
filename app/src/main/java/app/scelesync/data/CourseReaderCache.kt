@@ -16,20 +16,57 @@ internal class CourseReaderCache(noBackupDirectory: File) {
     private val directory = File(noBackupDirectory, "scele-reader")
     private val lock = Mutex()
 
-    suspend fun read(token: String, request: CourseReadRequest): CourseReading? = onDisk {
-        val location = location(request) ?: return@onDisk null
-        val raw = location.read() ?: return@onDisk null
+    suspend fun read(token: String, request: CourseReadRequest): SavedCourseReading? = onDisk {
+        readEntry(token, request)
+    }
+
+    suspend fun readForDisplay(token: String, request: CourseReadRequest): SavedCourseReading? = onDisk {
+        val first = readEntry(token, request) ?: return@onDisk null
+        if (request !is CourseReadRequest.Forum || request.page != 0) return@onDisk first
+        val firstPage = (first.reading as CourseReading.Forum).firstPageOnly()
+        var combined = firstPage
+        var page = 0
+        while (combined.hasMore) {
+            val next = readEntry(token, request.copy(page = page + 1))?.reading as? CourseReading.Forum ?: break
+            if (next.forumId != firstPage.forumId) break
+            combined = combined.append(next)
+            page++
+        }
+        first.copy(reading = combined, firstForumPage = firstPage, lastForumPage = page)
+    }
+
+    private suspend fun readEntry(token: String, request: CourseReadRequest): SavedCourseReading? {
+        val raw = location(request).read() ?: return null
         val value = JSONObject(raw.decodeToString())
-        if (value.optString("session") == fingerprint(token)) value.toReading(request) else null
+        if (value.optString("session") != fingerprint(token)) return null
+        return SavedCourseReading(value.toReading(request), value.date("savedAt") ?: Instant.EPOCH)
     }
 
     suspend fun write(token: String, request: CourseReadRequest, content: CourseReading) = onDisk {
-        val location = location(request) ?: return@onDisk
-        val value = content.toJson().put("session", fingerprint(token))
-        location.write(value.toString().encodeToByteArray())
+        if (request is CourseReadRequest.Forum && request.page == 0 && content is CourseReading.Forum) {
+            val previous = readEntry(token, request)?.reading as? CourseReading.Forum
+            if (previous != null && (!previous.sameFirstPageOrder(content) || previous.hasMore != content.hasMore)) {
+                clearForumPages(request)
+            }
+        }
+        val value = content.toJson().put("session", fingerprint(token)).put("savedAt", Instant.now().epochSecond)
+        location(request).write(value.toString().encodeToByteArray())
     }
 
-    suspend fun forget(request: CourseReadRequest) = onDisk { location(request)?.clear() }
+    suspend fun forget(request: CourseReadRequest) = onDisk {
+        if (request is CourseReadRequest.Forum) {
+            clearForumPages(request)
+            location(request.copy(page = 0)).clear()
+        } else {
+            location(request).clear()
+        }
+    }
+
+    private suspend fun clearForumPages(request: CourseReadRequest.Forum) {
+        val prefix = "${request.courseId}-${request.moduleId}-forum-page-"
+        directory.listFiles().orEmpty().filter { it.name.startsWith(prefix) }
+            .forEach { EncryptedFile(it).clear() }
+    }
 
     suspend fun retainCourses(enrolled: Set<Long>) = prune { course, _ -> course in enrolled }
 
@@ -50,9 +87,9 @@ internal class CourseReaderCache(noBackupDirectory: File) {
         }
     }
 
-    private fun location(request: CourseReadRequest): EncryptedFile? {
+    private fun location(request: CourseReadRequest): EncryptedFile {
         val suffix = when (request) {
-            is CourseReadRequest.Forum -> if (request.page == 0) "forum" else return null
+            is CourseReadRequest.Forum -> if (request.page == 0) "forum" else "forum-page-${request.page}"
             is CourseReadRequest.Thread -> "thread-${request.discussionId}"
             is CourseReadRequest.Page -> "page"
         }

@@ -42,6 +42,19 @@ internal sealed interface CourseReading {
             )
         }
 
+        fun sameFirstPageOrder(other: Forum): Boolean = forumId == other.forumId &&
+            discussions.take(COURSE_FORUM_PAGE_SIZE).map(ForumDiscussion::id) ==
+            other.discussions.take(COURSE_FORUM_PAGE_SIZE).map(ForumDiscussion::id)
+
+        fun updateFirstPage(first: Forum): Forum {
+            val firstIds = first.discussions.mapTo(HashSet(), ForumDiscussion::id)
+            return first.copy(
+                discussions = first.discussions + discussions.filterNot { it.id in firstIds },
+                hasMore = hasMore,
+                partial = partial || first.partial,
+            )
+        }
+
         fun firstPageOnly(): Forum = copy(
             discussions = discussions.take(COURSE_FORUM_PAGE_SIZE),
             hasMore = hasMore || discussions.size > COURSE_FORUM_PAGE_SIZE,
@@ -51,6 +64,13 @@ internal sealed interface CourseReading {
     data class Thread(val posts: List<ForumPost>, val partial: Boolean) : CourseReading
     data class Page(val html: String, val files: List<AssignmentAttachment>) : CourseReading
 }
+
+internal data class SavedCourseReading(
+    val reading: CourseReading,
+    val savedAt: Instant,
+    val firstForumPage: CourseReading.Forum? = null,
+    val lastForumPage: Int = 0,
+)
 
 internal data class ForumDiscussion(
     val id: Long,

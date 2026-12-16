@@ -29,7 +29,25 @@ internal fun List<Assignment>.filterAndSort(
     deadlinesOnly: Boolean,
     now: Instant,
     zone: ZoneId,
-): List<Assignment> {
+): List<Assignment> = sortedBy(Assignment::moduleId).filterAndSortByDate(
+    filters, deadlinesOnly, now, zone, Assignment::dueAt, Assignment::updatedAt, Assignment::title,
+)
+
+internal fun List<Deadline>.filterAndSort(
+    filters: AssignmentFilters,
+    now: Instant,
+    zone: ZoneId,
+): List<Deadline> = filterAndSortByDate(filters, true, now, zone, Deadline::dueAt, Deadline::updatedAt, Deadline::title)
+
+private fun <T> List<T>.filterAndSortByDate(
+    filters: AssignmentFilters,
+    deadlinesOnly: Boolean,
+    now: Instant,
+    zone: ZoneId,
+    date: (T) -> Instant?,
+    updated: (T) -> Instant?,
+    title: (T) -> String,
+): List<T> {
     val localNow = now.atZone(zone)
     val today = localNow.toLocalDate()
     val weekStart = today.with(previousOrSame(DayOfWeek.MONDAY))
@@ -48,7 +66,7 @@ internal fun List<Assignment>.filterAndSort(
     val recentStart = today.minusDays(5).atStartOfDay(zone).toInstant()
 
     val filtered = filter { assignment ->
-        val due = assignment.dueAt
+        val due = date(assignment)
         when (filters.range) {
             DateRange.ALL_DATES -> !deadlinesOnly || due != null
             DateRange.RECENT -> due != null && due >= recentStart && due <= upcomingEnd
@@ -59,19 +77,24 @@ internal fun List<Assignment>.filterAndSort(
     }
 
     val order = when (filters.sort) {
-        AssignmentSort.EARLIEST_DEADLINE -> compareBy<Assignment, Instant?>(
-            nullsLast(naturalOrder()),
-        ) { it.dueAt }
-        AssignmentSort.LATEST_DEADLINE -> compareBy<Assignment, Instant?>(
-            nullsLast(reverseOrder()),
-        ) { it.dueAt }
-        AssignmentSort.LAST_UPDATED -> compareByDescending<Assignment> { it.updatedAt }
-        AssignmentSort.TITLE -> compareBy<Assignment, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
+        AssignmentSort.EARLIEST_DEADLINE -> compareBy<T, Instant?>(
+            nullsLast(naturalOrder()), date,
+        )
+        AssignmentSort.LATEST_DEADLINE -> compareBy<T, Instant?>(
+            nullsLast(reverseOrder()), date,
+        )
+        AssignmentSort.LAST_UPDATED -> compareByDescending(updated)
+        AssignmentSort.TITLE -> compareBy(String.CASE_INSENSITIVE_ORDER, title)
     }
-    return filtered.sortedWith(order.thenBy { it.moduleId })
+    return filtered.sortedWith(order)
 }
 
 internal fun List<Assignment>.recentDeadlinePreview(now: Instant): List<Assignment> {
     val (passed, upcoming) = partition { it.dueAt?.isBefore(now) == true }
+    return passed.takeLast(2) + upcoming.take(3)
+}
+
+internal fun List<Deadline>.recentDeadlineRows(now: Instant): List<Deadline> {
+    val (passed, upcoming) = partition { it.dueAt.isBefore(now) }
     return passed.takeLast(2) + upcoming.take(3)
 }

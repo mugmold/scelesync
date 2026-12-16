@@ -237,7 +237,7 @@ class SceleClientTest {
     }
 
     @Test
-    fun keepsOlderPagesOnlyInMemoryAndDiscardsThemWhenTheFirstPageChanges() {
+    fun keepsOlderPagesUntilTheFirstPageOrderChanges() {
         val forum = SiteNewsForum(42, 65)
         val older = Announcement(1, "Saved", null, "", emptyList())
         val latest = Announcement(2, "Latest", null, "", emptyList())
@@ -250,6 +250,11 @@ class SceleClientTest {
         assertEquals(2, unchanged.nextPage)
         assertEquals(listOf(latest), unchanged.firstPageOnly().items)
         assertEquals(1, unchanged.firstPageOnly().nextPage)
+
+        val edited = latest.copy(contentHtml = "<p>Edited</p>")
+        val refreshed = saved.refresh(forum.copy(total = 66), first.copy(items = listOf(edited)))
+        assertEquals(listOf(edited, older), refreshed.items)
+        assertEquals(2, refreshed.nextPage)
 
         val revised = latest.copy(id = 3)
         val moved = saved.refresh(forum.copy(total = 66), first.copy(items = listOf(revised)))
@@ -543,6 +548,100 @@ class SceleClientTest {
         assertEquals(SceleFailure.ACCESS_DENIED, failureFrom {
             client.readCourseContent("token", CourseReadRequest.Page(12, 71))
         })
+    }
+
+    @Test
+    fun readsFeedbackAndQuestionnaireSchedulesAlongsideForumDeadlines() = runBlocking {
+        val course = Course(12, "Course", "A")
+        val client = client { _, form ->
+            when (form["wsfunction"]) {
+                "core_calendar_get_calendar_events" -> {
+                    assertEquals("12", form["events[courseids][0]"])
+                    assertEquals("1", form["options[ignorehidden]"])
+                    """
+                    {"events":[
+                        {"id":1,"courseid":12,"modulename":"feedback","instance":8,"timestart":70,"eventtype":"open"},
+                        {"id":2,"courseid":12,"modulename":"feedback","instance":8,"timestart":90,"eventtype":"close","name":"Feedback closes"},
+                        {"id":3,"courseid":12,"modulename":"questionnaire","instance":9,"timestart":100,"eventtype":"open","name":"Survey opens"},
+                        {"id":4,"courseid":12,"modulename":"feedback","instance":7,"timestart":110,"eventtype":"close","visible":0},
+                        {"id":5,"courseid":12,"modulename":"attendance","instance":10,"timestart":111,"eventtype":"attendance"},
+                        {"id":6,"courseid":12,"modulename":"assign","instance":13,"timestart":112,"eventtype":"due"}
+                    ],"warnings":[]}
+                    """.trimIndent()
+                }
+                "mod_forum_get_forums_by_courses" -> {
+                    assertEquals("12", form["courseids[0]"])
+                    """[{"id":10,"cmid":45,"course":12,"name":"Forum","duedate":0,"cutoffdate":120}]"""
+                }
+                else -> error("Unexpected request")
+            }
+        }
+        val result = client.calendarSchedules("test-token", listOf(course))
+        assertEquals(setOf("feedback", "questionnaire", "forum"), result.map { it.module }.toSet())
+        val feedback = result.single { it.module == "feedback" }
+        assertEquals(Instant.ofEpochSecond(90), feedback.dueAt)
+        assertEquals(Instant.ofEpochSecond(70), feedback.opensAt.futureOpening(Instant.ofEpochSecond(69)))
+        assertNull(feedback.opensAt.futureOpening(Instant.ofEpochSecond(70)))
+        val survey = result.single { it.module == "questionnaire" }
+        assertNull(survey.dueAt)
+        assertEquals(Instant.ofEpochSecond(100), survey.opensAt)
+        val forum = result.single { it.module == "forum" }
+        assertEquals(Instant.ofEpochSecond(120), forum.dueAt)
+        assertEquals("$SCELE_URL/mod/forum/view.php?id=45", forum.webUrl)
+        assertEquals(setOf("feedback", "forum"), courseDeadlines(listOf(course), emptyList(), result, emptyMap())
+            .map { it.module }.toSet())
+    }
+
+    @Test
+    fun readsOnlyTheCurrentStudentsVisibleGradesAndPreservesFormattedValues() = runBlocking {
+        val client = client { _, form ->
+            assertEquals("42", form["userid"])
+            when (form["wsfunction"]) {
+                "gradereport_overview_get_course_grades" ->
+                    """{"grades":[{"courseid":12,"grade":"B+"}],"warnings":[]}"""
+                "gradereport_user_get_grade_items" -> {
+                    assertEquals("12", form["courseid"])
+                    """
+                    {"usergrades":[{"userid":13,"gradeitems":[]},{"userid":42,"gradeitems":[
+                        {"id":4,"itemtype":"mod","itemmodule":"quiz","itemname":"Quiz 1","gradeformatted":"8,5",
+                         "rangeformatted":"0-10","percentageformatted":"85%","feedback":"<p>Comments</p>"},
+                        {"id":5,"itemtype":"mod","itemname":"Hidden","gradeformatted":"48","gradeishidden":true}
+                    ]}],"warnings":[]}
+                    """.trimIndent()
+                }
+                else -> error("Unexpected request")
+            }
+        }
+        val overview = client.gradeOverview("test-token", 42)
+        assertEquals(mapOf(12L to "B+"), overview.totals)
+        assertEquals(overview.copy(syncedAt = Instant.ofEpochSecond(overview.syncedAt.epochSecond)), overview.toJson().toGradeOverview())
+        val report = client.gradeReport("test-token", 42, 12)
+        val grade = report.items.single()
+        assertEquals("8,5", grade.grade)
+        assertEquals("85%", grade.percentage)
+        assertEquals("<p>Comments</p>", grade.feedback)
+    }
+
+    @Test
+    fun categoryTableFailureKeepsTheAuthorizedGradeReport() = runBlocking {
+        val client = client { _, form ->
+            when (form["wsfunction"]) {
+                "gradereport_user_get_grade_items" -> """
+                    {"usergrades":[{"userid":42,"gradeitems":[
+                        {"id":4,"itemtype":"mod","categoryid":19,"itemname":"Assignment","gradeformatted":"95"},
+                        {"id":5,"itemtype":"category","iteminstance":19,"gradeformatted":"95"}
+                    ]}],"warnings":[]}
+                    """.trimIndent()
+                "gradereport_user_get_grades_table" ->
+                    """{"exception":"moodle_exception","errorcode":"invalidtoken"}"""
+                else -> error("Unexpected request")
+            }
+        }
+
+        val report = client.gradeReport("test-token", 42, 12)
+        assertEquals(2, report.items.size)
+        assertEquals(19L, report.items.last().categoryInstanceId)
+        assertTrue(report.categories.isEmpty())
     }
 
     private suspend fun failureFrom(action: suspend () -> Any?): SceleFailure {

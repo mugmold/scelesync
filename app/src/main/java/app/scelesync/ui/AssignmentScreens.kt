@@ -48,6 +48,10 @@ import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.TrackedActivityKind
 import app.scelesync.data.Assignment
+import app.scelesync.data.CourseActivity
+import app.scelesync.data.CourseActivityDate
+import app.scelesync.data.Deadline
+import app.scelesync.data.futureOpening
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
 import java.time.Instant
@@ -60,21 +64,21 @@ private val TimeLabel = DateTimeFormatter.ofPattern("HH:mm z", Locale.ENGLISH)
 private val SyncLabel = DateTimeFormatter.ofPattern("MMM d, HH:mm z", Locale.ENGLISH)
 
 @Composable
-internal fun AssignmentList(
+internal fun DeadlineList(
     state: SceleUiState.SignedIn,
-    assignments: List<Assignment>,
+    deadlines: List<Deadline>,
     listState: LazyListState,
-    selectedId: Long?,
+    selectedId: String?,
     showCourse: Boolean,
     currentTime: Instant,
     groupRecent: Boolean,
     emptyLabel: Int,
-    onSelect: (Long) -> Unit,
+    onSelect: (String) -> Unit,
     header: @Composable () -> Unit,
 ) {
-    val (main, recent) = remember(assignments, currentTime, groupRecent) {
-        if (groupRecent) assignments.partition { it.dueAt?.isBefore(currentTime) != true }
-        else assignments to emptyList()
+    val (main, recent) = remember(deadlines, currentTime, groupRecent) {
+        if (groupRecent) deadlines.partition { !it.dueAt.isBefore(currentTime) }
+        else deadlines to emptyList()
     }
     LazyColumn(
         state = listState,
@@ -83,12 +87,12 @@ internal fun AssignmentList(
         modifier = Modifier.fillMaxSize(),
     ) {
         item(key = "header", contentType = "header") { header() }
-        if (state.error != null || state.partial || assignments.isEmpty()) {
+        if (state.error != null || state.partial || deadlines.isEmpty()) {
             item(key = "status", contentType = "status") {
                 FeedStatus(
                     state,
-                    emptyLabel = emptyLabel.takeIf { assignments.isEmpty() },
-                    loadingLabel = R.string.fetching_assignments,
+                    emptyLabel = emptyLabel.takeIf { deadlines.isEmpty() },
+                    loadingLabel = R.string.fetching_deadlines,
                     showPartial = true,
                 )
             }
@@ -108,8 +112,11 @@ internal fun AssignmentList(
                     )
                 }
             }
-            items(recent, key = Assignment::moduleId, contentType = { "assignment" }) { assignment ->
-                AssignmentRow(assignment, selectedId == assignment.moduleId, showCourse, onSelect, passed = true)
+            items(recent, key = Deadline::key, contentType = { "deadline" }) { deadline ->
+                DeadlineRow(
+                    deadline, selectedId == deadline.key, showCourse, onSelect, currentTime,
+                    passed = true, modifier = Modifier.animateItem(),
+                )
             }
         }
         if (groupRecent && main.isNotEmpty()) {
@@ -121,10 +128,11 @@ internal fun AssignmentList(
                 )
             }
         }
-        items(main, key = Assignment::moduleId, contentType = { "assignment" }) { assignment ->
-            AssignmentRow(
-                assignment, selectedId == assignment.moduleId, showCourse, onSelect,
-                passed = assignment.dueAt?.isBefore(currentTime) == true,
+        items(main, key = Deadline::key, contentType = { "deadline" }) { deadline ->
+            DeadlineRow(
+                deadline, selectedId == deadline.key, showCourse, onSelect, currentTime,
+                passed = deadline.dueAt.isBefore(currentTime),
+                modifier = Modifier.animateItem(),
             )
         }
     }
@@ -177,7 +185,7 @@ internal fun SyncHeader(
                 }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.sign_out)) },
-                    enabled = !state.busy && !state.loadingMoreAnnouncements,
+                    enabled = !state.isSyncing,
                     onClick = {
                         showAccount = false
                         onSignOut()
@@ -220,23 +228,25 @@ internal fun FeedStatus(
 }
 
 @Composable
-internal fun AssignmentRow(
-    assignment: Assignment,
+internal fun DeadlineRow(
+    deadline: Deadline,
     selected: Boolean,
     showCourse: Boolean,
-    onSelect: (Long) -> Unit,
+    onSelect: (String) -> Unit,
+    currentTime: Instant,
     compact: Boolean = false,
     passed: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
-    val title = remember(assignment.title) { assignment.title.sceleText() }
-    val course = remember(assignment.course) { assignment.course.title.sceleText() }
+    val title = remember(deadline.title) { deadline.title.sceleText() }
+    val course = remember(deadline.course) { deadline.course.title.sceleText() }
     Surface(
         selected = selected,
-        onClick = { onSelect(assignment.moduleId) },
+        onClick = { onSelect(deadline.key) },
         shape = MaterialTheme.shapes.medium,
         color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         else MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().revealContentChange(listOf(title, course, deadline.dueAt, deadline.opensAt)),
     ) {
         Row(
             Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -244,7 +254,7 @@ internal fun AssignmentRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ActivityTypeIcon(
-                assignment.kind.module,
+                deadline.module,
                 tint = if (selected) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -264,11 +274,10 @@ internal fun AssignmentRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    localDeadline(assignment.dueAt),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                deadline.opensAt.futureOpening(currentTime)?.let { opening ->
+                    DeadlineDateLine(R.string.schedule_opens, opening)
+                }
+                DeadlineDateLine(R.string.due, deadline.dueAt)
                 if (passed) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -289,6 +298,44 @@ internal fun AssignmentRow(
             }
         }
     }
+}
+
+@Composable
+private fun DeadlineDateLine(label: Int, time: Instant) {
+    Text(
+        stringResource(R.string.activity_date, stringResource(label), localDeadline(time)),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+internal fun DeadlineDetail(deadline: Deadline, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit) {
+    val assignment = deadline.assignment
+    if (assignment != null) {
+        AssignmentDetail(assignment, loadPreviewImage, onBack)
+        return
+    }
+
+    val event = requireNotNull(deadline.event)
+    val original = deadline.activity
+    val dates = buildList {
+        deadline.opensAt?.let { add(CourseActivityDate(stringResource(R.string.schedule_opens), it)) }
+        add(CourseActivityDate(stringResource(R.string.due), deadline.dueAt))
+    }
+    val activity = original?.copy(webUrl = original.webUrl ?: event.webUrl, dates = dates) ?: CourseActivity(
+        id = event.moduleId ?: event.id,
+        title = deadline.title,
+        type = deadline.module,
+        description = event.description,
+        webUrl = event.webUrl,
+        restricted = false,
+        restriction = "",
+        indent = 0,
+        dates = dates,
+        files = emptyList(),
+    )
+    CourseContentDetail(deadline.course, deadline.title, activity.description, loadPreviewImage, onBack, activity)
 }
 
 @Composable
@@ -333,8 +380,9 @@ internal fun AssignmentDetail(assignment: Assignment, loadPreviewImage: PreviewI
                     style = MaterialTheme.typography.headlineMedium,
                 )
             }
+            val now = rememberCurrentTime()
+            assignment.opensAt.futureOpening(now)?.let { DuePanel(it, R.string.schedule_opens) }
             if (assignment.kind == TrackedActivityKind.Quiz) {
-                assignment.opensAt?.let { DuePanel(it, R.string.quiz_opens) }
                 assignment.dueAt?.let { DuePanel(it, R.string.quiz_closes) }
             } else {
                 DuePanel(assignment.dueAt, R.string.due)

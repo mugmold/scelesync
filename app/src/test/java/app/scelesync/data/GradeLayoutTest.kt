@@ -1,0 +1,69 @@
+package app.scelesync.data
+
+import java.time.Instant
+import org.json.JSONArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+
+class GradeLayoutTest {
+    @Test
+    fun preservesMoodleOrderAndNestsRowsUnderTheirNamedCategories() {
+        val table = JSONArray(
+            """
+            [
+              {"itemname":{"id":"cat_1_42","class":"level1 column-itemname","content":"Course"}},
+              {"itemname":{"id":"cat_2_42","class":"level2 levelodd","content":"<span>Projects &amp; exercises</span>"}},
+              {"itemname":{"id":"cat_3_42","class":"level3 leveleven","content":"<strong>Quizzes</strong>"}}
+            ]
+            """.trimIndent(),
+        )
+        val ungrouped = grade(10, "mod", 1)
+        val nested = grade(11, "mod", 3)
+        val quizTotal = grade(12, "category", null, 3)
+        val project = grade(13, "manual", 2)
+        val projectTotal = grade(14, "category", null, 2)
+        val total = grade(15, "course", null, 1)
+        val report = CourseGradeReport(
+            listOf(ungrouped, nested, quizTotal, project, projectTotal, total),
+            Instant.EPOCH,
+            gradeCategories(table),
+        )
+
+        assertEquals(
+            listOf(
+                GradeReportRow.Item(ungrouped, 0),
+                GradeReportRow.Category(2, "Projects & exercises", 0),
+                GradeReportRow.Category(3, "Quizzes", 1),
+                GradeReportRow.Item(nested, 2),
+                GradeReportRow.Item(quizTotal, 1),
+                GradeReportRow.Item(project, 1),
+                GradeReportRow.Item(projectTotal, 0),
+            ),
+            report.rows(),
+        )
+        assertEquals(report, report.toJson().toCourseGradeReport())
+        assertFalse(report.toJson().apply { remove("hasCategoryMetadata") }.toCourseGradeReport().hasCategoryMetadata)
+    }
+
+    @Test
+    fun infersCategoryGroupsFromSubtotalIdsWhenNamesAreUnavailable() {
+        val ungrouped = grade(10, "mod", 1)
+        val assignment = grade(11, "mod", 2)
+        val subtotal = grade(12, "category", null, 2)
+        val report = CourseGradeReport(listOf(ungrouped, assignment, subtotal), Instant.EPOCH)
+
+        assertEquals(
+            listOf(
+                GradeReportRow.Item(ungrouped, 0),
+                GradeReportRow.Category(2, "", 0),
+                GradeReportRow.Item(assignment, 1),
+                GradeReportRow.Item(subtotal, 0),
+            ),
+            report.rows(),
+        )
+    }
+
+    private fun grade(id: Long, type: String, categoryId: Long?, instanceId: Long? = null) =
+        GradeItem(id, "Item $id", type, "assign", "90", "", "", "", categoryId, instanceId)
+}

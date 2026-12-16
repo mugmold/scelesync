@@ -32,6 +32,30 @@ class CourseReadingTest {
     }
 
     @Test
+    fun cachedDataStaysFreshForFiveMinutes() {
+        val savedAt = Instant.parse("2026-12-16T10:00:00Z")
+
+        assertTrue(savedAt.isFresh(savedAt.plusSeconds(299)))
+        assertFalse(savedAt.isFresh(savedAt.plusSeconds(300)))
+        assertFalse(savedAt.isFresh(savedAt.minusSeconds(1)))
+        assertFalse(null.isFresh(savedAt))
+    }
+
+    @Test
+    fun unchangedForumOrderKeepsEarlierPagesWhileUpdatingThreadMetadata() {
+        val first = CourseReading.Forum(7, "", emptyList(), (1L..8L).map(::discussion), true, false)
+        val older = first.copy(discussions = listOf(discussion(9)), hasMore = false)
+        val edited = first.copy(discussions = first.discussions.map { it.copy(replyCount = 2) })
+
+        assertTrue(first.sameFirstPageOrder(edited))
+        val refreshed = first.append(older).updateFirstPage(edited)
+        assertEquals((1L..9L).toList(), refreshed.discussions.map(ForumDiscussion::id))
+        assertEquals(2, refreshed.discussions.first().replyCount)
+        assertFalse(refreshed.hasMore)
+        assertFalse(first.sameFirstPageOrder(edited.copy(discussions = edited.discussions.reversed())))
+    }
+
+    @Test
     fun cachedImageKeepsItsOriginalBytesTypeAndFetchTime() {
         val fetchedAt = Instant.parse("2026-12-15T10:00:00Z")
         val cached = CachedPreviewImage(PreviewImage("image/webp", byteArrayOf(2, 4, 6)), fetchedAt)

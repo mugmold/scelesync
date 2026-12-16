@@ -35,9 +35,15 @@ internal data class AnnouncementArchive(
     fun refresh(currentForum: SiteNewsForum, firstPage: AnnouncementPage): AnnouncementArchive {
         val currentIds = firstPage.items.map(Announcement::id)
         val latestItems = firstPage.mergeWith(emptyList())
-        if (forum == currentForum && firstPageIds == currentIds && firstPageHasMore == firstPage.hasMore &&
-            firstPagePartial == firstPage.partial && firstPageOnly().items == latestItems
-        ) return this
+        if (forum?.id == currentForum.id && firstPageIds == currentIds && firstPageHasMore == firstPage.hasMore) {
+            val leadingIds = currentIds.toHashSet()
+            return copy(
+                items = firstPage.mergeWith(items.filterNot { it.id in leadingIds }),
+                forum = currentForum,
+                partial = firstPage.partial || (partial && !firstPagePartial),
+                firstPagePartial = firstPage.partial,
+            )
+        }
 
         return AnnouncementArchive(
             items = latestItems,
