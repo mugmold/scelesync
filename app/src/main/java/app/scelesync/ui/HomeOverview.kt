@@ -160,9 +160,10 @@ internal fun AnnouncementsScreen(
                     }
                     if (state.loadingMoreAnnouncements) {
                         LoadingStatus(R.string.loading_more_announcements)
-                    } else if (state.loadMoreError == null) {
-                        TextButton(onClick = onLoadMore, enabled = !state.busy) {
-                            Text(stringResource(R.string.load_more))
+                    } else {
+                        TextButton(onClick = onLoadMore, enabled = !state.isSyncing) {
+                            val label = if (state.loadMoreError == null) R.string.load_more else R.string.retry
+                            Text(stringResource(label))
                         }
                     }
                 }

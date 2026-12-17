@@ -52,7 +52,7 @@ internal fun SceleScreen(
     loadPreviewImage: PreviewImageLoader,
     savedCourseReading: SavedCourseReadingLoader,
     fetchCourseReading: CourseReadingLoader,
-    onRetryRestore: () -> Unit,
+    onRetryRestore: (Boolean) -> Unit,
     onSignOut: () -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -61,7 +61,10 @@ internal fun SceleScreen(
             contentAlignment = Alignment.TopCenter,
         ) {
             when (state) {
-                is SceleUiState.Restoring -> RestoreScreen(state.error, onRetryRestore, onSignOut)
+                is SceleUiState.Restoring -> {
+                    ForegroundRefresh(state.error, enabled = state.error != null) { onRetryRestore(false) }
+                    RestoreScreen(state.error, { onRetryRestore(true) }, onSignOut)
+                }
                 is SceleUiState.SignedOut -> SignInScreen(state, onSignIn)
                 is SceleUiState.SignedIn -> SignedInScreen(
                     state = state,

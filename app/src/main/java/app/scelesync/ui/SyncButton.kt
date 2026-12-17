@@ -122,7 +122,7 @@ internal fun SyncButton(
                 }
             }
             AnimatedVisibility(
-                visible = showRetryCaption,
+                visible = showRetryCaption && !syncing,
                 enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
                 exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
             ) {

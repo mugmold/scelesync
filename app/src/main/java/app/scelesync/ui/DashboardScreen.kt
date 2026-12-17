@@ -31,7 +31,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -115,20 +114,12 @@ internal fun SignedInScreen(
     val outline = course?.let { state.courseOutlines[it.id] }
     val courseError = course?.let { state.courseOutlineErrors[it.id] }
     val browsingContents = course != null && courseMode == CourseMode.CONTENTS
-    val availableWork = remember(state.assignments, state.courseOutlines) {
-        val restrictedIds = state.courseOutlines.values.asSequence().flatMap { it.sections.asSequence() }
-            .flatMap { it.activities.asSequence() }.filter { it.restricted }.map { it.id }.toSet()
-        state.assignments.filterNot { it.moduleId in restrictedIds }
-    }
-    val deadlines = remember(state.courses, availableWork, state.calendarSchedules, state.courseOutlines) {
-        courseDeadlines(state.courses, availableWork, state.calendarSchedules, state.courseOutlines)
+    val deadlines = remember(state.courses, state.assignments, state.calendarSchedules, state.courseOutlines) {
+        courseDeadlines(state.courses, state.assignments, state.calendarSchedules, state.courseOutlines)
     }
     val picked = deadlines.firstOrNull { it.key == deadlineKey && (course == null || it.course.id == course.id) }
     val gradeCourse = state.courses.firstOrNull { it.id == gradeCourseId }
     val viewingGrades = tab == DashboardTab.GRADES
-    LaunchedEffect(viewingGrades, gradeCourseId) {
-        if (viewingGrades) onRefreshGrades(gradeCourseId, false)
-    }
     val opensLabel = stringResource(R.string.schedule_opens)
     val dueLabel = stringResource(R.string.due)
     val activity = remember(outline, courseActivityId, course, state.calendarSchedules, opensLabel, dueLabel) {
@@ -151,11 +142,15 @@ internal fun SignedInScreen(
     val section = remember(outline, courseSectionId) {
         outline?.sections?.firstOrNull { it.id == courseSectionId && !it.restricted }
     }
-    LaunchedEffect(course?.id) {
-        if (course != null) onRefreshCourseOutline(course.id, false)
-    }
-    LaunchedEffect(tab, course?.id) {
-        if (!viewingGrades && course == null) onRefresh(false)
+    ForegroundRefresh(listOf(tab, course?.id, gradeCourse?.id, courseMode, courseActivityId)) {
+        when {
+            viewingGrades -> onRefreshGrades(gradeCourse?.id, false)
+            course != null -> {
+                if (!browsingContents || activity?.type == "assign" || activity?.type == "quiz") onRefresh(false)
+                onRefreshCourseOutline(course.id, false)
+            }
+            else -> onRefresh(false)
+        }
     }
     val announcement = remember(state.announcements, announcementId) {
         state.announcements.firstOrNull { it.id == announcementId }
@@ -198,7 +193,7 @@ internal fun SignedInScreen(
                                     course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
                                 )
                                 "assign", "quiz" -> {
-                                    val details = availableWork.firstOrNull { it.moduleId == activity.id }
+                                    val details = state.assignments.firstOrNull { it.moduleId == activity.id }
                                     if (details == null) {
                                         CourseContentDetail(
                                             course, activity.title, activity.description, loadPreviewImage, onBack, activity,
@@ -245,8 +240,12 @@ internal fun SignedInScreen(
                 },
                 onSignOut = onSignOut,
                 syncedAt = when {
-                    browsingContents -> outline?.syncedAt
-                    viewingGrades && gradeCourse != null -> state.gradeReports[gradeCourse.id]?.syncedAt
+                    browsingContents -> outline?.syncedAt.takeUnless { courseError == R.string.error_cache }
+                    viewingGrades -> {
+                        val stamp = if (gradeCourse != null) state.gradeReports[gradeCourse.id]?.syncedAt
+                        else state.gradeOverview?.syncedAt
+                        stamp.takeUnless { state.gradeErrors[gradeCourse?.id] == R.string.error_cache }
+                    }
                     else -> state.dashboardSyncedAt
                 },
                 needsRetry = when {

@@ -2,6 +2,7 @@ package app.scelesync.data
 
 import java.io.File
 import java.security.MessageDigest
+import java.time.DateTimeException
 import java.time.Instant
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -29,15 +30,18 @@ internal class DashboardCache(noBackupDirectory: File) {
     private val file = EncryptedFile(File(noBackupDirectory, "scele-dashboard"))
 
     suspend fun read(token: String): DashboardSnapshot? = withContext(Dispatchers.IO) {
-        val bytes = file.read() ?: return@withContext null
-        try {
-            JSONObject(bytes.decodeToString()).toSnapshot(token)
-        } catch (_: JSONException) {
-            throw LocalStorageException()
-        }
+        file.read()?.let { DashboardSnapshotCodec.decode(token, it) }
     }
 
     suspend fun write(token: String, snapshot: DashboardSnapshot): Unit = withContext(Dispatchers.IO) {
+        file.write(DashboardSnapshotCodec.encode(token, snapshot))
+    }
+
+    suspend fun clear() = file.clear()
+}
+
+internal object DashboardSnapshotCodec {
+    fun encode(token: String, snapshot: DashboardSnapshot): ByteArray {
         val json = JSONObject()
             .put("version", 1)
             .put("session", fingerprint(token))
@@ -55,7 +59,7 @@ internal class DashboardCache(noBackupDirectory: File) {
             .put("assignments", JSONArray().apply {
                 snapshot.assignments.forEach { put(it.toJson()) }
             })
-            .put("news", snapshot.news.toJson())
+            .put("news", snapshot.news.firstPageOnly().toJson())
             .put("courseOutlines", JSONArray(snapshot.courseOutlines.map { (id, outline) ->
                 outline.toJson().put("courseId", id)
             }))
@@ -64,10 +68,12 @@ internal class DashboardCache(noBackupDirectory: File) {
             .put("gradeReports", JSONArray(snapshot.gradeReports.map { (courseId, report) ->
                 report.toJson().put("courseId", courseId)
             }))
-        file.write(json.toString().encodeToByteArray())
+        return json.toString().encodeToByteArray()
     }
 
-    suspend fun clear() = file.clear()
+    fun decode(token: String, bytes: ByteArray): DashboardSnapshot? = readSection {
+        JSONObject(bytes.decodeToString()).toSnapshot(token)
+    }
 
     private fun JSONObject.toSnapshot(token: String): DashboardSnapshot? {
         if (optInt("version") != 1 || optString("session") != fingerprint(token)) return null
@@ -75,36 +81,64 @@ internal class DashboardCache(noBackupDirectory: File) {
             Course(it.getLong("id"), it.getString("title"), it.getString("code"))
         }
         val courseIndex = courses.associateBy(Course::id)
-        val assignments = getJSONArray("assignments").objects().mapNotNull { data ->
-            courseIndex[data.getLong("courseId")]?.let { data.toAssignment(it) }
+        val outlines = readSection {
+            optionalArray("courseOutlines").objects().associate { outline ->
+                val id = outline.getLong("courseId")
+                id to outline.toCourseOutline(coursePageUrl(id))
+            }.filterKeys { it in courseIndex }
         }
+        val assignments = readSection {
+            getJSONArray("assignments").objects().mapNotNull { data ->
+                courseIndex[data.getLong("courseId")]?.let { data.toAssignment(it) }
+            }
+        }
+        val calendar = readSection {
+            optionalArray("calendarSchedules").objects().map(JSONObject::toCalendarSchedule)
+                .filter { it.courseId in courseIndex }
+        }
+        val news = readSection {
+            if (isNull("news")) {
+                val legacy = optionalArray("announcements")
+                AnnouncementArchive(items = List(minOf(legacy.length(), ANNOUNCEMENT_PAGE_SIZE)) {
+                    legacy.getJSONObject(it).toAnnouncement()
+                })
+            } else getJSONObject("news").toNewsArchive().firstPageOnly()
+        }
+        val workComplete = outlines != null && assignments != null && calendar != null
+        val gradeReports = optJSONArray("gradeReports") ?: JSONArray()
         return DashboardSnapshot(
             account = Account(getLong("userId"), getString("name")),
             courses = courses,
-            assignments = assignments,
-            syncedAt = epoch("syncedAt"),
-            partial = getBoolean("partial"),
-            news = optJSONObject("news")?.toNewsArchive() ?: AnnouncementArchive(
-                items = optJSONArray("announcements")?.let { legacy ->
-                    List(minOf(legacy.length(), ANNOUNCEMENT_PAGE_SIZE)) { legacy.getJSONObject(it).toAnnouncement() }
-                }.orEmpty(),
-            ),
-            announcementsSyncedAt = epoch("announcementsSyncedAt"),
-            dashboardSyncedAt = epoch("dashboardSyncedAt"),
-            courseOutlines = optJSONArray("courseOutlines")?.objects().orEmpty().associate { outline ->
-                val id = outline.getLong("courseId")
-                id to CourseOutline(
-                    parseCourseSections(outline.getJSONArray("sections"), coursePageUrl(id)),
-                    Instant.ofEpochSecond(outline.getLong("syncedAt")),
-                )
-            }.filterKeys { it in courseIndex },
-            calendarSchedules = optJSONArray("calendarSchedules")?.objects().orEmpty()
-                .map(JSONObject::toCalendarSchedule).filter { it.courseId in courseIndex },
-            gradeOverview = optJSONObject("gradeOverview")?.toGradeOverview(),
-            gradeReports = optJSONArray("gradeReports")?.objects().orEmpty().associate {
-                it.getLong("courseId") to it.toCourseGradeReport()
-            }.filterKeys { it in courseIndex },
+            assignments = if (outlines != null) assignments.orEmpty() else emptyList(),
+            syncedAt = if (workComplete) readSection { epoch("syncedAt") } else null,
+            partial = optBoolean("partial") || !workComplete,
+            news = news ?: AnnouncementArchive(),
+            announcementsSyncedAt = if (news != null) readSection { epoch("announcementsSyncedAt") } else null,
+            dashboardSyncedAt = if (workComplete && news != null) readSection { epoch("dashboardSyncedAt") } else null,
+            courseOutlines = outlines.orEmpty(),
+            calendarSchedules = if (outlines != null) calendar.orEmpty() else emptyList(),
+            gradeOverview = readSection { optJSONObject("gradeOverview")?.toGradeOverview() },
+            gradeReports = buildMap {
+                for (index in 0 until gradeReports.length()) {
+                    val row = gradeReports.optJSONObject(index) ?: continue
+                    val id = row.optLong("courseId")
+                    if (id !in courseIndex) continue
+                    readSection { row.toCourseGradeReport() }?.let { put(id, it) }
+                }
+            },
         )
+    }
+
+    private fun JSONObject.optionalArray(key: String): JSONArray = if (isNull(key)) JSONArray() else getJSONArray(key)
+
+    private inline fun <T> readSection(parse: () -> T): T? = try {
+        parse()
+    } catch (_: JSONException) {
+        null
+    } catch (_: DateTimeException) {
+        null
+    } catch (_: NumberFormatException) {
+        null
     }
 
     private fun Assignment.toJson(): JSONObject = JSONObject()

@@ -42,7 +42,13 @@ internal class CourseReaderCache(noBackupDirectory: File) {
         return SavedCourseReading(value.toReading(request), value.date("savedAt") ?: Instant.EPOCH)
     }
 
-    suspend fun write(token: String, request: CourseReadRequest, content: CourseReading) = onDisk {
+    suspend fun write(
+        token: String,
+        request: CourseReadRequest,
+        content: CourseReading,
+        canSave: () -> Boolean,
+    ): Boolean = onDisk {
+        if (!canSave()) return@onDisk false
         if (request is CourseReadRequest.Forum && request.page == 0 && content is CourseReading.Forum) {
             val previous = readEntry(token, request)?.reading as? CourseReading.Forum
             if (previous != null && (!previous.sameFirstPageOrder(content) || previous.hasMore != content.hasMore)) {
@@ -51,14 +57,14 @@ internal class CourseReaderCache(noBackupDirectory: File) {
         }
         val value = content.toJson().put("session", fingerprint(token)).put("savedAt", Instant.now().epochSecond)
         location(request).write(value.toString().encodeToByteArray())
-    }
+        true
+    } == true
 
-    suspend fun forget(request: CourseReadRequest) = onDisk {
+    suspend fun forget(request: CourseReadRequest) {
         if (request is CourseReadRequest.Forum) {
-            clearForumPages(request)
-            location(request.copy(page = 0)).clear()
+            prune { course, module -> course != request.courseId || module != request.moduleId }
         } else {
-            location(request).clear()
+            onDisk { location(request).clear() }
         }
     }
 
@@ -70,9 +76,7 @@ internal class CourseReaderCache(noBackupDirectory: File) {
 
     suspend fun retainCourses(enrolled: Set<Long>) = prune { course, _ -> course in enrolled }
 
-    suspend fun retainActivities(courseId: Long, outline: CourseOutline) {
-        val readable = outline.sections.flatMap(CourseSection::activities).filterNot(CourseActivity::restricted)
-            .mapTo(HashSet(), CourseActivity::id)
+    suspend fun retainActivities(courseId: Long, readable: Set<Long>) {
         prune { course, module -> course != courseId || module in readable }
     }
 

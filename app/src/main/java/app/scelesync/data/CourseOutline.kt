@@ -4,7 +4,19 @@ import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class CourseOutline(val sections: List<CourseSection>, val syncedAt: Instant)
+internal data class CourseOutline(
+    val sections: List<CourseSection>,
+    val syncedAt: Instant,
+    val restrictedModules: Set<RestrictedCourseModule> = emptySet(),
+) {
+    val readableModuleIds: Set<Long> = sections.asSequence()
+        .filterNot(CourseSection::restricted)
+        .flatMap { it.activities.asSequence() }
+        .filterNot(CourseActivity::restricted)
+        .mapTo(HashSet(), CourseActivity::id)
+}
+
+internal data class RestrictedCourseModule(val id: Long, val type: String, val instanceId: Long)
 
 internal data class CourseSection(
     val id: Long,
@@ -31,13 +43,24 @@ internal data class CourseActivity(
 
 internal data class CourseActivityDate(val label: String, val time: Instant)
 
-internal fun parseCourseSections(sections: JSONArray, courseUrl: String): List<CourseSection> =
-    sections.entries().mapNotNull { section ->
+internal fun parseCourseOutline(sections: JSONArray, courseUrl: String, syncedAt: Instant): CourseOutline {
+    val restrictedModules = mutableSetOf<RestrictedCourseModule>()
+    val visibleSections = sections.entries().mapNotNull { section ->
         val restriction = section.text("availabilityinfo")
         val restricted = section.isRestricted(restriction)
-        if (section.flag("hiddenbynumsections") == true ||
+        val hidden = section.flag("hiddenbynumsections") == true ||
             restricted && section.flag("visible") == false && restriction.isBlank()
-        ) return@mapNotNull null
+        val modules = if (hidden || restricted) section.optJSONArray("modules")?.entries().orEmpty()
+        else section.getJSONArray("modules").entries()
+        for (module in modules) {
+            if (hidden || restricted || module.isRestricted(module.text("availabilityinfo"))) {
+                val id = module.optLong("id")
+                if (id > 0) restrictedModules.add(
+                    RestrictedCourseModule(id, module.text("modname"), module.optLong("instance")),
+                )
+            }
+        }
+        if (hidden) return@mapNotNull null
 
         CourseSection(
             id = section.getLong("id"),
@@ -45,11 +68,21 @@ internal fun parseCourseSections(sections: JSONArray, courseUrl: String): List<C
             summary = if (restricted) "" else section.text("summary"),
             restricted = restricted,
             restriction = restriction,
-            activities = if (restricted) emptyList() else section.getJSONArray("modules").entries()
-                .filter { it.flag("visibleoncoursepage") != false }
+            activities = if (restricted) emptyList() else modules.filter { it.flag("visibleoncoursepage") != false }
                 .map { it.toActivity(courseUrl) },
         )
     }
+    return CourseOutline(visibleSections, syncedAt, restrictedModules)
+}
+
+internal fun JSONObject.toCourseOutline(courseUrl: String): CourseOutline {
+    val outline = parseCourseOutline(getJSONArray("sections"), courseUrl, Instant.ofEpochSecond(getLong("syncedAt")))
+    val storedRestrictions = if (isNull("restrictedModules")) emptyList() else getJSONArray("restrictedModules").entries()
+    val restrictions = storedRestrictions.map { module ->
+        RestrictedCourseModule(module.getLong("id"), module.getString("type"), module.getLong("instanceId"))
+    }
+    return outline.copy(restrictedModules = outline.restrictedModules + restrictions)
+}
 
 private fun JSONObject.toActivity(courseUrl: String): CourseActivity {
     val restriction = text("availabilityinfo")
@@ -79,6 +112,9 @@ private fun JSONObject.toActivity(courseUrl: String): CourseActivity {
 
 internal fun CourseOutline.toJson(): JSONObject = JSONObject()
     .put("syncedAt", syncedAt.epochSecond)
+    .put("restrictedModules", JSONArray(restrictedModules.map {
+        JSONObject().put("id", it.id).put("type", it.type).put("instanceId", it.instanceId)
+    }))
     .put("sections", JSONArray(sections.map { section ->
         JSONObject().put("id", section.id)
             .put("name", section.title)

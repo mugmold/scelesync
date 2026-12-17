@@ -34,11 +34,12 @@ internal sealed interface CourseReading {
         val partial: Boolean,
     ) : CourseReading {
         fun append(page: Forum): Forum {
+            if (page.partial) return copy(partial = true)
+
             val topicsById = (discussions + page.discussions).associateBy(ForumDiscussion::id)
             return copy(
                 discussions = topicsById.values.toList(),
                 hasMore = page.hasMore,
-                partial = partial || page.partial,
             )
         }
 

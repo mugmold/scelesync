@@ -32,6 +32,16 @@ class CourseReadingTest {
     }
 
     @Test
+    fun anIncompleteForumPageKeepsThePreviouslyLoadedThreadsAndAllowsARetry() {
+        val first = CourseReading.Forum(7, "", emptyList(), (1L..8L).map(::discussion), true, false)
+        val older = first.copy(discussions = listOf(discussion(9)), hasMore = false, partial = true)
+        val waiting = first.append(older)
+        assertEquals(first.discussions, waiting.discussions)
+        assertTrue(waiting.hasMore)
+        assertTrue(waiting.partial)
+    }
+
+    @Test
     fun cachedDataStaysFreshForFiveMinutes() {
         val savedAt = Instant.parse("2026-12-16T10:00:00Z")
 

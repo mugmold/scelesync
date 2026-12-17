@@ -33,6 +33,10 @@ internal data class AnnouncementArchive(
     val firstPagePartial: Boolean = false,
 ) {
     fun refresh(currentForum: SiteNewsForum, firstPage: AnnouncementPage): AnnouncementArchive {
+        if (forum?.id == currentForum.id && firstPage.partial) {
+            return keepIncompletePage(firstPage).copy(forum = currentForum, firstPagePartial = true)
+        }
+
         val currentIds = firstPage.items.map(Announcement::id)
         val latestItems = firstPage.mergeWith(emptyList())
         if (forum?.id == currentForum.id && firstPageIds == currentIds && firstPageHasMore == firstPage.hasMore) {
@@ -58,14 +62,23 @@ internal data class AnnouncementArchive(
 
     fun append(page: AnnouncementPage): AnnouncementArchive {
         val pageNumber = nextPage ?: return this
+        if (page.partial) return keepIncompletePage(page)
+
         val repeatedFirstPage = page.hasMore && page.items.isNotEmpty() &&
             page.items.map(Announcement::id) == firstPageIds
         return copy(
             items = page.mergeWith(items),
+            firstPageIds = firstPageIds.filterNot { it in page.inaccessibleIds },
             nextPage = if (page.hasMore && !repeatedFirstPage) pageNumber + 1 else null,
-            partial = partial || page.partial || repeatedFirstPage,
+            partial = firstPagePartial || repeatedFirstPage,
         )
     }
+
+    private fun keepIncompletePage(page: AnnouncementPage): AnnouncementArchive = copy(
+        items = items.filterNot { it.id in page.inaccessibleIds },
+        firstPageIds = firstPageIds.filterNot { it in page.inaccessibleIds },
+        partial = true,
+    )
 
     fun firstPageOnly(): AnnouncementArchive {
         if (forum == null) return copy(items = items.take(ANNOUNCEMENT_PAGE_SIZE))

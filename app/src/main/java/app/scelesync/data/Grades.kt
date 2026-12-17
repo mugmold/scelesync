@@ -38,7 +38,6 @@ internal data class GradeItem(
 
 internal fun CourseGradeReport.rows(): List<GradeReportRow> = buildList {
     val rootId = items.firstOrNull { it.type == "course" }?.categoryInstanceId
-        ?: categories.entries.firstOrNull { it.value.parentId == null }?.key
     val knownCategoryIds = categories.keys + items.filter { it.type == "category" }.mapNotNull(GradeItem::categoryInstanceId)
     var previousPath = emptyList<Long>()
     for (item in items) {

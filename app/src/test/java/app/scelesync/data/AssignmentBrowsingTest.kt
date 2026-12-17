@@ -3,6 +3,7 @@ package app.scelesync.data
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -30,8 +31,8 @@ class AssignmentBrowsingTest {
     @Test
     fun defaultCoversFiveDaysBackAndFourteenDaysAheadInTheDeviceTimeZone() {
         val items = listOf(
-            item(1, "2026-12-07T16:59:59Z"),
-            item(2, "2026-12-07T17:00:00Z"),
+            item(1, "2026-12-08T11:59:59Z"),
+            item(2, "2026-12-08T12:00:00Z"),
             item(3, "2026-12-13T11:59:59Z"),
             item(4, "2026-12-13T12:00:00Z"),
             item(5, "2026-12-27T12:00:00Z"),
@@ -54,9 +55,10 @@ class AssignmentBrowsingTest {
             item(3, "2026-12-13T11:59:59Z"),
             item(5, "2026-12-14T00:00:00Z"),
         )
-        val recent = items.filterAndSort(AssignmentFilters(), true, now, jakarta)
-        assertEquals(listOf(2L, 3L, 4L, 5L, 6L), recent.recentDeadlinePreview(now).map(Assignment::id))
-        assertEquals(listOf(2L, 3L), recent.take(3).recentDeadlinePreview(now).map(Assignment::id))
+        val deadlines = courseDeadlines(listOf(course), items, emptyList(), emptyMap())
+        val recent = deadlines.filterAndSort(AssignmentFilters(), now, jakarta)
+        assertEquals(listOf(2L, 3L, 4L, 5L, 6L), recent.recentDeadlineRows(now).map { it.assignment?.id })
+        assertEquals(listOf(2L, 3L), recent.take(3).recentDeadlineRows(now).map { it.assignment?.id })
     }
 
     @Test
@@ -98,6 +100,35 @@ class AssignmentBrowsingTest {
 
         assertEquals(listOf(5L, 2L), result.map(Assignment::id))
         assertEquals(fresh.instructionsHtml, result.first().instructionsHtml)
+    }
+
+    @Test
+    fun deadlinesExcludeActivitiesInRestrictedSectionsAfterReopening() {
+        val sections = JSONArray(
+            """
+            [
+              {"id":10,"name":"Locked section","uservisible":false,"modules":[
+                {"id":101,"name":"Restricted assignment","modname":"assign","instance":1},
+                {"id":30,"name":"Restricted feedback","modname":"feedback","instance":8}
+              ]},
+              {"id":20,"name":"Open section","modules":[
+                {"id":102,"name":"Available assignment","modname":"assign","instance":2,
+                 "visibleoncoursepage":false,"uservisible":true}
+              ]}
+            ]
+            """.trimIndent(),
+        )
+        val courseUrl = coursePageUrl(course.id)
+        val reopened = parseCourseOutline(sections, courseUrl, now).toJson().toCourseOutline(courseUrl)
+
+        val assignments = listOf(item(1, "2026-12-14T00:00:00Z"), item(2, "2026-12-14T00:00:00Z"))
+        val restrictedEvent = CalendarSchedule(9, course.id, 8, "feedback", "Locked", now, null, "")
+        val allowedEvent = restrictedEvent.copy(id = 10, module = "forum", title = "Available forum")
+        val deadlines = courseDeadlines(
+            listOf(course), assignments, listOf(restrictedEvent, allowedEvent), mapOf(course.id to reopened),
+        )
+
+        assertEquals(listOf("Task 2", "Available forum"), deadlines.map(Deadline::title))
     }
 
     @Test

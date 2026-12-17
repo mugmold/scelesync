@@ -51,6 +51,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
@@ -150,6 +152,7 @@ private fun PreviewWebView(
     val fetchImage by rememberUpdatedState(loadImage)
     val ready by rememberUpdatedState(onReady)
     val error by rememberUpdatedState(onError)
+    val imageRequests = remember { SupervisorJob() }
 
     AndroidView(
         modifier = modifier,
@@ -205,7 +208,11 @@ private fun PreviewWebView(
                             return null
                         }
 
-                        val image = runBlocking { fetchImage(request.url.toString()) }
+                        val image = try {
+                            runBlocking(imageRequests) { fetchImage(request.url.toString()) }
+                        } catch (_: CancellationException) {
+                            null
+                        }
                         return WebResourceResponse(
                             image?.contentType ?: "image/png",
                             null,
@@ -228,6 +235,7 @@ private fun PreviewWebView(
             if (view.settings.textZoom != zoom) view.settings.textZoom = zoom
         },
         onRelease = { view ->
+            imageRequests.cancel()
             view.stopLoading()
             view.destroy()
         },

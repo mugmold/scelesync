@@ -6,8 +6,10 @@ import java.net.UnknownHostException
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.FormBody
@@ -23,9 +25,14 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class SceleClientTest {
+    @get:Rule
+    val files = TemporaryFolder()
+
     @Test
     fun sendsTheMoodleTokenOnlyToTheSceleFileService() = runBlocking {
         val image = byteArrayOf(1, 2, 3)
@@ -98,6 +105,35 @@ class SceleClientTest {
         assertEquals(PreviewImageResult.Unavailable, client.previewImage("token", "https://example.com/slow.png"))
         assertEquals(PreviewImageResult.Missing, client.previewImage("token", "https://example.com/deleted.png"))
     }
+
+    @Test
+    fun anExternalImageHostCannotRateLimitTheSceleApiAfterARedirect() = runBlocking {
+        val client = redirectedPreviewClient("https://example.com/figure.png", 429)
+
+        assertEquals(PreviewImageResult.Unavailable, client.previewImage("test-token", "$SCELE_URL/figure.png"))
+        assertTrue(client.courses("test-token", 42).isEmpty())
+    }
+
+    @Test
+    fun aRedirectedImageStillHonorsCooldownWhenTheFinalResponseIsFromScele() = runBlocking {
+        val client = redirectedPreviewClient("$SCELE_URL/figure.png", 503)
+
+        assertEquals(PreviewImageResult.Unavailable, client.previewImage("test-token", "https://example.com/figure.png"))
+        assertEquals(SceleFailure.SERVICE_BUSY, failureFrom { client.courses("test-token", 42) })
+    }
+
+    private fun redirectedPreviewClient(finalImageUrl: String, status: Int): SceleClient =
+        SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val original = chain.request()
+            val imageRequest = original.method == "GET"
+            val finalRequest = if (imageRequest) original.newBuilder().url(finalImageUrl).build() else original
+            Response.Builder().request(finalRequest).protocol(Protocol.HTTP_1_1)
+                .code(if (imageRequest) status else 200)
+                .message(if (imageRequest) "Retry later" else "OK")
+                .body((if (imageRequest) "" else "[]").toResponseBody())
+                .apply { if (imageRequest) header("Retry-After", "60") }
+                .build()
+        })
 
     @Test
     fun signsInAndReadsProfileUsingMoodleForms() = runBlocking {
@@ -232,6 +268,9 @@ class SceleClientTest {
         assertEquals(listOf("0", "1"), requestedPages)
         assertEquals(21, loaded.items.size)
         assertNull(loaded.nextPage)
+        val reopened = loaded.firstPageOnly()
+        assertEquals(20, reopened.items.size)
+        assertEquals(1, reopened.nextPage)
         assertEquals("<p>Read the announcement.</p>", loaded.items.last().contentHtml)
         assertEquals("$SCELE_URL/mod/forum/discuss.php?d=1", loaded.items.last().webUrl)
     }
@@ -260,6 +299,49 @@ class SceleClientTest {
         val moved = saved.refresh(forum.copy(total = 66), first.copy(items = listOf(revised)))
         assertEquals(listOf(revised), moved.items)
         assertEquals(1, moved.nextPage)
+    }
+
+    @Test
+    fun incompleteAnnouncementRefreshKeepsCachedRowsAndRemovesExplicitlyInaccessiblePosts() {
+        val forum = SiteNewsForum(42, 65)
+        val latest = Announcement(3, "Latest", null, "", emptyList())
+        val removed = Announcement(2, "Private", null, "", emptyList())
+        val older = Announcement(1, "Saved", null, "", emptyList())
+        val first = AnnouncementPage(listOf(latest, removed), emptySet(), partial = false, hasMore = true)
+        val second = AnnouncementPage(listOf(older), emptySet(), partial = false, hasMore = true)
+        val saved = AnnouncementArchive().refresh(forum, first).append(second)
+
+        val incomplete = AnnouncementPage(emptyList(), setOf(removed.id), partial = true, hasMore = false)
+        val refreshed = saved.refresh(forum, incomplete)
+
+        assertEquals(listOf(latest, older), refreshed.items)
+        assertEquals(listOf(latest), refreshed.firstPageOnly().items)
+        assertEquals(2, refreshed.nextPage)
+        assertTrue(refreshed.firstPagePartial)
+
+        val recovered = refreshed.refresh(forum, first.copy(items = listOf(latest)))
+        assertEquals(listOf(latest, older), recovered.items)
+        assertFalse(recovered.firstPagePartial)
+    }
+
+    @Test
+    fun anIncompleteOlderAnnouncementPageKeepsItsCursorUntilTheRetrySucceeds() {
+        val forum = SiteNewsForum(42, 3)
+        val latest = Announcement(3, "Latest", null, "", emptyList())
+        val older = Announcement(2, "Older", null, "", emptyList())
+        val first = AnnouncementPage(listOf(latest), emptySet(), partial = false, hasMore = true)
+        val archive = AnnouncementArchive().refresh(forum, first)
+
+        val incomplete = AnnouncementPage(listOf(older), emptySet(), partial = true, hasMore = false)
+        val waiting = archive.append(incomplete)
+        assertEquals(listOf(latest), waiting.items)
+        assertEquals(1, waiting.nextPage)
+        assertTrue(waiting.partial)
+
+        val recovered = waiting.append(incomplete.copy(partial = false))
+        assertEquals(listOf(latest, older), recovered.items)
+        assertNull(recovered.nextPage)
+        assertFalse(recovered.partial)
     }
 
     @Test
@@ -299,6 +381,33 @@ class SceleClientTest {
     }
 
     @Test
+    fun cancellingARequestUnblocksTheNextMoodleCallWithoutRetryingTheCancelledCall() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Boolean>()
+        val requests = AtomicInteger()
+        val client = SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
+            if (requests.incrementAndGet() == 1) {
+                started.complete(Unit)
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                while (!chain.call().isCanceled() && System.nanoTime() < deadline) Thread.sleep(10)
+                cancelled.complete(chain.call().isCanceled())
+                throw SocketException("Stopped request")
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body("[]".toResponseBody()).build()
+        })
+
+        val first = async { client.courses("test-token", 42) }
+        withTimeout(2_000) {
+            started.await()
+            first.cancelAndJoin()
+            assertTrue(cancelled.await())
+            assertNull(client.siteNewsForum("test-token"))
+        }
+        assertEquals(2, requests.get())
+    }
+
+    @Test
     fun retriesLoginOnceWhenTheConnectionDrops() = runBlocking {
         var requests = 0
         val client = SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
@@ -325,20 +434,32 @@ class SceleClientTest {
     }
 
     @Test
-    fun retriesServerErrorsOnceAndStopsIfTheSecondAttemptFails() = runBlocking {
+    fun retriesGatewayErrorsOnceThenPausesAllEndpointsForFiveMinutes() = runBlocking {
+        val start = Instant.parse("2026-12-17T09:00:00Z")
+        var time = start
         var requests = 0
-        val client = SceleClient(OkHttpClient.Builder().addInterceptor { chain ->
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
             val status = when (++requests) {
                 1, 3, 4 -> 502
                 else -> 200
             }
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status)
                 .message("Test response").body("[]".toResponseBody()).build()
-        })
+        }
+        val client = SceleClient(http, now = { time })
+
         assertTrue(client.courses("test-token", 42).isEmpty())
         assertEquals(2, requests)
-        assertEquals(SceleFailure.SERVICE, failureFrom { client.courses("test-token", 42) })
+        assertEquals(SceleFailure.SERVICE_BUSY, failureFrom { client.courses("test-token", 42) })
         assertEquals(4, requests)
+
+        time = start.plusSeconds(299)
+        assertEquals(SceleFailure.SERVICE_BUSY, failureFrom { client.siteNewsForum("test-token") })
+        assertEquals(4, requests)
+
+        time = start.plusSeconds(300)
+        assertNull(client.siteNewsForum("test-token"))
+        assertEquals(5, requests)
     }
 
     @Test
@@ -381,15 +502,20 @@ class SceleClientTest {
                 .apply { if (first && retryAfter != null) header("Retry-After", retryAfter) }
                 .build()
         }
-        val client = SceleClient(http, now = { time })
+        val file = files.newFile()
+        val client = SceleClient(http, now = { time }, cooldownStore = ServerCooldownStore(file))
 
         assertEquals(failure, failureFrom { client.courses("test-token", 42) })
         time = start.plusSeconds(waitSeconds - 1)
         assertEquals(failure, failureFrom { client.siteNewsForum("test-token") })
         assertEquals(1, requests)
 
+        val reopened = SceleClient(http, now = { time }, cooldownStore = ServerCooldownStore(file))
+        assertEquals(failure, failureFrom { reopened.siteNewsForum("test-token") })
+        assertEquals(1, requests)
+
         time = start.plusSeconds(waitSeconds)
-        assertNull(client.siteNewsForum("test-token"))
+        assertNull(reopened.siteNewsForum("test-token"))
         assertEquals(2, requests)
     }
 
@@ -434,7 +560,10 @@ class SceleClientTest {
         assertTrue(locked.restricted)
         assertEquals("", locked.summary)
         assertTrue(locked.activities.isEmpty())
-        assertEquals(outline.sections, parseCourseSections(outline.toJson().getJSONArray("sections"), coursePageUrl(12)))
+        assertEquals(setOf(22L, 11L), outline.readableModuleIds)
+        assertEquals(setOf(13L, 85L), outline.restrictedModules.mapTo(HashSet(), RestrictedCourseModule::id))
+        assertEquals(outline.copy(syncedAt = Instant.ofEpochSecond(outline.syncedAt.epochSecond)),
+            outline.toJson().toCourseOutline(coursePageUrl(12)))
     }
 
     @Test

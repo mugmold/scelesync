@@ -164,7 +164,7 @@ internal fun SyncHeader(
             }
         }
         SyncButton(
-            syncing = state.busy || state.loadingMoreAnnouncements,
+            syncing = state.isSyncing,
             needsRetry = needsRetry,
             retryHintAt = state.retryHintAt,
             onRefresh = onRefresh,

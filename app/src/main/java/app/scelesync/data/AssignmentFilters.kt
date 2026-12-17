@@ -63,7 +63,7 @@ private fun <T> List<T>.filterAndSortByDate(
     val start = window?.start?.atStartOfDay(zone)?.toInstant()
     val end = window?.endInclusive?.plusDays(1)?.atStartOfDay(zone)?.toInstant()
     val upcomingEnd = localNow.plusDays(14).toInstant()
-    val recentStart = today.minusDays(5).atStartOfDay(zone).toInstant()
+    val recentStart = localNow.minusDays(5).toInstant()
 
     val filtered = filter { assignment ->
         val due = date(assignment)
@@ -87,11 +87,6 @@ private fun <T> List<T>.filterAndSortByDate(
         AssignmentSort.TITLE -> compareBy(String.CASE_INSENSITIVE_ORDER, title)
     }
     return filtered.sortedWith(order)
-}
-
-internal fun List<Assignment>.recentDeadlinePreview(now: Instant): List<Assignment> {
-    val (passed, upcoming) = partition { it.dueAt?.isBefore(now) == true }
-    return passed.takeLast(2) + upcoming.take(3)
 }
 
 internal fun List<Deadline>.recentDeadlineRows(now: Instant): List<Deadline> {

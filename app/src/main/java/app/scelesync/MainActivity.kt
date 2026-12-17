@@ -14,10 +14,12 @@ import app.scelesync.data.CourseReaderCache
 import app.scelesync.data.DashboardCache
 import app.scelesync.data.PreviewImageCache
 import app.scelesync.data.SceleClient
+import app.scelesync.data.ServerCooldownStore
 import app.scelesync.data.SessionStore
 import app.scelesync.ui.ProvideDeviceTimeZone
 import app.scelesync.ui.SceleScreen
 import app.scelesync.ui.SceleTheme
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,7 +36,10 @@ class MainActivity : ComponentActivity() {
                     null
                 }
                 SceleViewModel(
-                    SceleClient(diagnostic = diagnostic),
+                    SceleClient(
+                        diagnostic = diagnostic,
+                        cooldownStore = ServerCooldownStore(File(noBackupFilesDir, "scele-server-cooldown")),
+                    ),
                     SessionStore(noBackupFilesDir),
                     DashboardCache(noBackupFilesDir),
                     CourseReaderCache(noBackupFilesDir),

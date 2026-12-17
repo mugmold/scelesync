@@ -64,6 +64,27 @@ class GradeLayoutTest {
         )
     }
 
+    @Test
+    fun keepsTopLevelCategoriesWhenTheCourseTotalIsMissing() {
+        val assignment = grade(10, "mod", 1)
+        val quiz = grade(11, "mod", 2)
+        val report = CourseGradeReport(
+            listOf(assignment, quiz),
+            Instant.EPOCH,
+            mapOf(1L to GradeCategory("Assignments", null), 2L to GradeCategory("Quizzes", null)),
+        )
+
+        assertEquals(
+            listOf(
+                GradeReportRow.Category(1, "Assignments", 0),
+                GradeReportRow.Item(assignment, 1),
+                GradeReportRow.Category(2, "Quizzes", 0),
+                GradeReportRow.Item(quiz, 1),
+            ),
+            report.rows(),
+        )
+    }
+
     private fun grade(id: Long, type: String, categoryId: Long?, instanceId: Long? = null) =
         GradeItem(id, "Item $id", type, "assign", "90", "", "", "", categoryId, instanceId)
 }

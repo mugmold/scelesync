@@ -59,7 +59,7 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 internal typealias SavedCourseReadingLoader = suspend (CourseReadRequest) -> SavedCourseReading?
-internal typealias CourseReadingLoader = suspend (CourseReadRequest, Boolean) -> CourseReading?
+internal typealias CourseReadingLoader = suspend (CourseReadRequest, Boolean, () -> Unit) -> CourseReading?
 
 private const val DescriptionPreviewLength = 280
 
@@ -92,15 +92,15 @@ internal fun CourseForumScreen(
         checking = true
         val force = forceNextRequest
         forceNextRequest = false
-        error = null
-        if (page == 0 && loaded == null) {
+        if (page == 0 && loaded == null && refresh == 0) {
             val saved = savedReading(request)
             loaded = saved?.reading as? CourseReading.Forum
             firstPage = saved?.firstForumPage
             loadedThrough = saved?.lastForumPage ?: 0
         }
-        requestPending = force || page > 0 || loaded == null
-        val (incoming, failure) = loadReading(fetchReading, request.copy(page = page, forumId = loaded?.forumId), force)
+        val (incoming, failure) = loadReading(fetchReading, request.copy(page = page, forumId = loaded?.forumId), force) {
+            requestPending = true
+        }
         val received = incoming as? CourseReading.Forum
         val incomingPage = if (page == 0) received?.firstPageOnly() else received
         if (incomingPage != null) {
@@ -115,16 +115,22 @@ internal fun CourseForumScreen(
                 }
                 firstPage = incomingPage
             } else {
-                loaded = previous?.append(incomingPage) ?: incomingPage
-                loadedThrough = page
+                loaded = (previous?.append(incomingPage) ?: incomingPage).copy(
+                    partial = firstPage?.partial == true || incomingPage.partial,
+                )
+                if (!incomingPage.partial) loadedThrough = page
             }
         } else if (failure == R.string.error_access) {
             loaded = null
             firstPage = null
             loadedThrough = 0
         }
-        error = failure
-        retryHintAt = if (failure != null || loaded?.partial == true) TimeSource.Monotonic.markNow() else null
+        if (incoming != null || failure != null) {
+            if (requestPending || error != failure || incoming != null) {
+                retryHintAt = if (failure != null || loaded?.partial == true) TimeSource.Monotonic.markNow() else null
+            }
+            error = failure
+        }
         requestPending = false
         checking = false
     }
@@ -134,6 +140,13 @@ internal fun CourseForumScreen(
     val forumUrl = activity.webUrl ?: forumModuleUrl(activity.id)
     val description = forum?.description?.ifBlank { activity.description } ?: activity.description
     val viewingThread = selected != null && forum != null
+    ForegroundRefresh(request, enabled = !viewingThread) {
+        if (!checking) {
+            checking = true
+            page = 0
+            refresh++
+        }
+    }
     val (open, linkFailed) = rememberReadingBrowser()
 
     BackHandler(enabled = viewingThread || showDescription) {
@@ -195,7 +208,7 @@ internal fun CourseForumScreen(
                     )
                 }
             }
-            if (error != null) item("error") { ReaderMessage(requireNotNull(error)) }
+            error?.let { message -> item("error") { ReaderMessage(message) } }
             if (forum?.partial == true) item("partial") { ReaderMessage(R.string.error_service) }
             if (!checking && error == null && forum?.discussions.isNullOrEmpty()) {
                 item("empty") { ReaderMessage(R.string.no_discussions) }
@@ -232,7 +245,8 @@ internal fun CourseForumScreen(
                         OutlinedButton(enabled = !checking, onClick = {
                             checking = true
                             forceNextRequest = error != null
-                            if (error == null) page = loadedThrough + 1 else refresh++
+                            page = loadedThrough + 1
+                            refresh++
                         }) {
                             Text(stringResource(R.string.load_more))
                         }
@@ -451,6 +465,7 @@ private fun rememberSingleReading(
     fetchReading: CourseReadingLoader,
 ): ReadingUi {
     var refresh by remember(request) { mutableIntStateOf(0) }
+    var forceNextRequest by remember(request) { mutableStateOf(false) }
     var cached by remember(request) { mutableStateOf<CourseReading?>(null) }
     var error by remember(request) { mutableStateOf<Int?>(null) }
     var pending by remember(request) { mutableStateOf(false) }
@@ -458,21 +473,31 @@ private fun rememberSingleReading(
     var retryHintAt by remember(request) { mutableStateOf<TimeMark?>(null) }
     LaunchedEffect(request, refresh) {
         checking = true
-        error = null
-        if (cached == null) cached = savedReading(request)?.reading
-        val force = refresh > 0
-        pending = force || cached == null
-        val (incoming, failure) = loadReading(fetchReading, request, force)
+        val force = forceNextRequest
+        forceNextRequest = false
+        if (cached == null && refresh == 0) cached = savedReading(request)?.reading
+        val (incoming, failure) = loadReading(fetchReading, request, force) { pending = true }
         if (incoming != null || failure == R.string.error_access) cached = incoming
-        error = failure
-        val partial = (incoming as? CourseReading.Thread)?.partial == true
-        retryHintAt = if (failure != null || partial) TimeSource.Monotonic.markNow() else null
+        if (incoming != null || failure != null) {
+            if (pending || error != failure || incoming != null) {
+                val partial = (incoming as? CourseReading.Thread)?.partial == true
+                retryHintAt = if (failure != null || partial) TimeSource.Monotonic.markNow() else null
+            }
+            error = failure
+        }
         pending = false
         checking = false
+    }
+    ForegroundRefresh(request) {
+        if (!checking) {
+            checking = true
+            refresh++
+        }
     }
     return ReadingUi(cached, pending, error, retryHintAt) {
         if (!checking) {
             checking = true
+            forceNextRequest = true
             refresh++
         }
     }
@@ -482,8 +507,9 @@ private suspend fun loadReading(
     loader: CourseReadingLoader,
     request: CourseReadRequest,
     force: Boolean,
+    onSyncing: () -> Unit,
 ): Pair<CourseReading?, Int?> = try {
-    loader(request, force) to null
+    loader(request, force, onSyncing) to null
 } catch (error: SceleException) {
     null to if (error.failure == SceleFailure.ACCESS_DENIED) R.string.error_access else R.string.error_service
 }

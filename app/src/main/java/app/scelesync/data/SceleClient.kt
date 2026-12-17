@@ -8,13 +8,17 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
 import kotlin.coroutines.coroutineContext
-import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -40,7 +44,6 @@ private const val FORUM_SORT_CREATED_DESC = 3
 private val StudentOpeningEventTypes = setOf("open", "start")
 private val StudentDeadlineEventTypes = setOf("due", "close", "cutoff", "end")
 private const val LOGIN_OPERATION = "login"
-private const val MIN_REQUEST_GAP_MS = 350L
 private const val DEFAULT_RETRY_DELAY_SECONDS = 60L
 private const val TRANSIENT_RETRY_DELAY_MS = 1200L
 private val TransientHttpStatuses = setOf(408, 500, 502, 503, 504)
@@ -100,19 +103,20 @@ internal enum class SceleFailure {
     RATE_LIMITED, SERVICE_BUSY, ACCOUNT_SERVICE_UNAVAILABLE, SERVICE,
 }
 
-internal class SceleException(val failure: SceleFailure) : Exception()
+internal class SceleException(
+    val failure: SceleFailure,
+    val retryAt: Instant? = null,
+) : Exception()
 
 internal class SceleClient(
     http: OkHttpClient.Builder = OkHttpClient.Builder(),
     private val now: () -> Instant = Instant::now,
     private val diagnostic: ((String) -> Unit)? = null,
+    cooldownStore: ServerCooldownStore? = null,
 ) {
     private val requestLock = Mutex()
-    private val requestPacing = Mutex()
+    private val requestPacing = SceleRequestPacing(now, cooldownStore)
     private val imageSlots = Semaphore(3)
-    private var lastRequest: TimeMark? = null
-    private var retryNotBefore: Instant? = null
-    private var cooldownFailure = SceleFailure.RATE_LIMITED
 
     private val baseUrl = SCELE_URL.toHttpUrl()
     private val client = http
@@ -169,7 +173,7 @@ internal class SceleClient(
             add("courseid", courseId.toString())
         } as? JSONArray ?: serviceError()
 
-        CourseOutline(parseCourseSections(result, coursePageUrl(courseId)), now())
+        parseCourseOutline(result, coursePageUrl(courseId), now())
     }
 
     suspend fun quizzes(token: String, courses: List<Course>): AssignmentFeed = network {
@@ -481,13 +485,11 @@ internal class SceleClient(
             ?.addQueryParameter("token", token)
             ?.build()
         val publicUrl = if (pluginImage == null) url else url.newBuilder().query(null).build()
-        val onScele = url.host == baseUrl.host && url.port == baseUrl.port
-
         imageSlots.withPermit {
             try {
-                val authenticated = authenticatedUrl?.let { downloadPreviewImage(imageClient, it, onScele) }
+                val authenticated = authenticatedUrl?.let { downloadPreviewImage(imageClient, it) }
                 if (authenticated != null && authenticated != PreviewImageResult.Missing) authenticated
-                else downloadPreviewImage(publicImageClient, publicUrl, onScele)
+                else downloadPreviewImage(publicImageClient, publicUrl)
             } catch (_: IOException) {
                 PreviewImageResult.Unavailable
             } catch (_: SceleException) {
@@ -496,26 +498,29 @@ internal class SceleClient(
         }
     }
 
-    private suspend fun downloadPreviewImage(http: OkHttpClient, url: HttpUrl, onScele: Boolean): PreviewImageResult {
-        if (onScele) awaitSceleRequestSlot()
+    private fun HttpUrl.isSceleOrigin(): Boolean =
+        scheme == baseUrl.scheme && host == baseUrl.host && port == baseUrl.port
+
+    private suspend fun downloadPreviewImage(http: OkHttpClient, url: HttpUrl): PreviewImageResult {
+        if (url.isSceleOrigin()) requestPacing.awaitSlot()
         val request = Request.Builder().url(url).header("Accept", "image/*").build()
 
-        return http.newCall(request).execute().use { response ->
-            if (onScele) {
+        return http.newCall(request).useResponse { response ->
+            if (response.request.url.isSceleOrigin()) {
                 when (response.code) {
                     429 -> startCooldown(response.header("Retry-After"), SceleFailure.RATE_LIMITED)
                     503 -> startCooldown(response.header("Retry-After"), SceleFailure.SERVICE_BUSY)
                 }
             }
-            if (response.code in TransientHttpStatuses || response.code == 429) return PreviewImageResult.Unavailable
-            if (!response.isSuccessful) return PreviewImageResult.Missing
+            if (response.code in TransientHttpStatuses || response.code == 429) return@useResponse PreviewImageResult.Unavailable
+            if (!response.isSuccessful) return@useResponse PreviewImageResult.Missing
 
             val body = response.body
             val contentType = body.contentType()?.let { "${it.type}/${it.subtype}" }
             if (contentType !in PreviewImageTypes || body.contentLength() > MAX_PREVIEW_IMAGE_BYTES) {
-                return PreviewImageResult.Missing
+                return@useResponse PreviewImageResult.Missing
             }
-            if (body.source().request(MAX_PREVIEW_IMAGE_BYTES + 1)) return PreviewImageResult.Missing
+            if (body.source().request(MAX_PREVIEW_IMAGE_BYTES + 1)) return@useResponse PreviewImageResult.Missing
 
             PreviewImageResult.Loaded(PreviewImage(requireNotNull(contentType), body.bytes()))
         }
@@ -617,21 +622,14 @@ internal class SceleClient(
 
     private class RetryableResponse : Exception()
 
-    private suspend fun awaitSceleRequestSlot() = requestPacing.withLock {
-        if (retryNotBefore?.isAfter(now()) == true) throw SceleException(cooldownFailure)
-        val elapsed = lastRequest?.elapsedNow()?.inWholeMilliseconds
-        if (elapsed != null && elapsed < MIN_REQUEST_GAP_MS) delay(MIN_REQUEST_GAP_MS - elapsed)
-        lastRequest = TimeSource.Monotonic.markNow()
-    }
-
     private suspend fun executeRequest(operation: String, url: HttpUrl, form: FormBody, canRetry: Boolean): Any {
-        awaitSceleRequestSlot()
+        requestPacing.awaitSlot()
         val progress = RequestProgress()
         val started = TimeSource.Monotonic.markNow()
         val request = Request.Builder().url(url).post(form).tag(RequestProgress::class.java, progress).build()
 
         try {
-            return client.newCall(request).execute().use { response ->
+            return client.newCall(request).useResponse { response ->
                 diagnostic?.invoke("$operation HTTP ${response.code} in ${started.elapsedNow().inWholeMilliseconds} ms")
                 readResponse(operation, response, canRetry)
             }
@@ -642,6 +640,24 @@ internal class SceleClient(
                 report("$operation $causes during ${progress.phase.label} after ${started.elapsedNow().inWholeMilliseconds} ms")
             }
             throw error
+        }
+    }
+
+    private suspend fun <T> Call.useResponse(read: suspend (Response) -> T): T = coroutineScope {
+        val finished = AtomicBoolean(false)
+        val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!finished.get()) this@useResponse.cancel()
+            }
+        }
+
+        try {
+            execute().use { read(it) }
+        } finally {
+            finished.set(true)
+            cancellation.cancel()
         }
     }
 
@@ -656,7 +672,7 @@ internal class SceleClient(
             )
             403 -> throw SceleException(SceleFailure.ACCESS_DENIED)
             429 -> startCooldown(retryAfter, SceleFailure.RATE_LIMITED)
-            503 -> startCooldown(retryAfter, SceleFailure.SERVICE_BUSY)
+            502, 503, 504 -> startCooldown(retryAfter, SceleFailure.SERVICE_BUSY)
             in TransientHttpStatuses -> if (!retryAfter.isNullOrBlank()) {
                 startCooldown(retryAfter, SceleFailure.SERVICE_BUSY)
             }
@@ -728,14 +744,11 @@ internal class SceleClient(
             runCatching { ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant() }.getOrNull()
         }
         val until = retryAt?.let { maxOf(it, receivedAt.plusSeconds(1)) }
-            ?: receivedAt.plusSeconds(DEFAULT_RETRY_DELAY_SECONDS)
-        requestPacing.withLock {
-            if (retryNotBefore?.isAfter(until) != true) {
-                retryNotBefore = until
-                cooldownFailure = failure
-            }
-        }
-        throw SceleException(failure)
+            ?: receivedAt.plusSeconds(
+                if (failure == SceleFailure.RATE_LIMITED) DEFAULT_RETRY_DELAY_SECONDS else CACHE_LIFETIME_SECONDS,
+            )
+        val cooldown = requestPacing.recordCooldown(ServerCooldown(failure, until))
+        throw SceleException(cooldown.failure, cooldown.until)
     }
 
     private suspend fun <T> network(block: suspend () -> T): T = withContext(Dispatchers.IO) {
