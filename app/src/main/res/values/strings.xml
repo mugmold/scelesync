@@ -128,4 +128,36 @@
         <item quantity="one">%d reply</item>
         <item quantity="other">%d replies</item>
     </plurals>
+    <string name="settings">Settings</string>
+    <string name="update_notifications">SCELE updates</string>
+    <string name="enable_update_notifications">Deadline and grade notifications</string>
+    <string name="enable_update_notifications_hint">Check for changes in the background and notify you about deadlines and grades.</string>
+    <string name="show_grade_values">Show grade scores in notifications</string>
+    <string name="show_grade_values_hint">Include the score with the grade item title.</string>
+    <string name="notifications_blocked">Android is blocking SceleSync notifications.</string>
+    <string name="open_android_notification_settings">Open Android notification settings</string>
+    <string name="notification_prompt_title">Stay up to date</string>
+    <string name="notification_prompt_message">Enable notifications to see deadline and grade updates when SceleSync is closed.</string>
+    <string name="open_settings">Open Settings</string>
+    <string name="dont_show_again">Don\'t show again</string>
+    <string name="new_deadline">New deadline</string>
+    <string name="deadline_updated">Deadline updated</string>
+    <string name="untitled_notification_activity">Course activity</string>
+    <string name="notification_deadline_added">%1$s was added in %2$s.</string>
+    <string name="notification_deadline_changed">%1$s changed in %2$s.</string>
+    <string name="notification_due_at">Due %1$s</string>
+    <string name="notification_activity_opens">Opens %1$s</string>
+    <string name="notification_activity_now_open">Now open.</string>
+    <string name="notification_opening_moved">Opening moved to %1$s.</string>
+    <string name="notification_deadline_moved_later">Deadline moved later to %1$s.</string>
+    <string name="notification_deadline_moved_earlier">Deadline moved earlier to %1$s.</string>
+    <string name="notification_activity_renamed">The activity was renamed.</string>
+    <string name="notification_grade">%1$s in %2$s</string>
+    <string name="notification_grade_hidden">Your grade for %1$s in %2$s is no longer visible.</string>
+    <string name="grade_notification_details">%1$s\nGrade %2$s</string>
+    <string name="grade_notification_comparison">%1$s\nPrevious grade %2$s · New grade %3$s</string>
+    <string name="new_grade">New grade</string>
+    <string name="grade_hidden">Grade hidden</string>
+    <string name="grade_updated">Grade updated</string>
+    <string name="done">Done</string>
 </resources>

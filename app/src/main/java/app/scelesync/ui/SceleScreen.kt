@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.PreviewImageLoader
+import app.scelesync.updates.UpdateDestination
 
 @Composable
 internal fun SceleScreen(
@@ -54,6 +55,9 @@ internal fun SceleScreen(
     fetchCourseReading: CourseReadingLoader,
     onRetryRestore: (Boolean) -> Unit,
     onSignOut: () -> Unit,
+    onOpenSettings: () -> Unit,
+    updateDestination: UpdateDestination?,
+    onUpdateOpened: () -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
@@ -76,6 +80,9 @@ internal fun SceleScreen(
                     savedCourseReading = savedCourseReading,
                     fetchCourseReading = fetchCourseReading,
                     onSignOut = onSignOut,
+                    onOpenSettings = onOpenSettings,
+                    updateDestination = updateDestination,
+                    onUpdateOpened = onUpdateOpened,
                 )
             }
         }

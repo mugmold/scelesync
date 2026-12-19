@@ -143,6 +143,7 @@ internal fun SyncHeader(
     state: SceleUiState.SignedIn,
     onRefresh: () -> Unit,
     onSignOut: () -> Unit,
+    onOpenSettings: () -> Unit,
     syncedAt: Instant?,
     needsRetry: Boolean,
 ) {
@@ -184,8 +185,15 @@ internal fun SyncHeader(
                     )
                 }
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.settings)) },
+                    onClick = {
+                        showAccount = false
+                        onOpenSettings()
+                    },
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.sign_out)) },
-                    enabled = !state.isSyncing,
+                    enabled = !state.hasForegroundSync,
                     onClick = {
                         showAccount = false
                         onSignOut()

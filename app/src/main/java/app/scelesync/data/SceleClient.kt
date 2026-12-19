@@ -135,6 +135,8 @@ internal class SceleClient(
         .followRedirects(true)
         .build()
 
+    suspend fun isCoolingDown(): Boolean = withContext(Dispatchers.IO) { requestPacing.isCoolingDown() }
+
     suspend fun signIn(username: String, password: String): String = network {
         val form = FormBody.Builder()
             .add("username", username)
@@ -247,16 +249,26 @@ internal class SceleClient(
         }
         val openings = events.filter { it.optString("eventtype") in StudentOpeningEventTypes }
             .groupBy { Triple(it.optLong("courseid"), it.optString("modulename"), it.optLong("instance")) }
+        val explicitDeadlines = events.filter { it.optString("eventtype") in StudentDeadlineEventTypes &&
+            it.timestamp("timestart") != null
+        }.mapTo(HashSet()) { Triple(it.optLong("courseid"), it.optString("modulename"), it.optLong("instance")) }
         val deadlines = events.mapNotNull { event ->
             val module = event.nonBlank("modulename") ?: return@mapNotNull null
             val courseId = event.getLong("courseid")
-            val dueAt = event.timestamp("timestart") ?: return@mapNotNull null
             // assignments and quizzes use their own endpoints, including the student's overrides
-            if (module == "assign" || module == "quiz" || courseId !in enrolled ||
-                event.optString("eventtype") !in StudentDeadlineEventTypes
-            ) return@mapNotNull null
+            if (module == "assign" || module == "quiz" || courseId !in enrolled) return@mapNotNull null
 
             val instanceId = event.optLong("instance")
+            val start = event.timestamp("timestart") ?: return@mapNotNull null
+            val activity = Triple(courseId, module, instanceId)
+            val type = event.optString("eventtype")
+            val duration = event.optLong("timeduration")
+            val dueAt = when {
+                type in StudentDeadlineEventTypes -> start
+                type in StudentOpeningEventTypes && duration > 0 && instanceId > 0 && activity !in explicitDeadlines ->
+                    runCatching { start.plusSeconds(duration) }.getOrNull() ?: return@mapNotNull null
+                else -> return@mapNotNull null
+            }
             val opensAt = openings[Triple(courseId, module, instanceId)].orEmpty()
                 .mapNotNull { it.timestamp("timestart") }.filter { it <= dueAt }.maxOrNull()
             CalendarSchedule(
@@ -309,7 +321,12 @@ internal class SceleClient(
         GradeOverview(totals, now())
     }
 
-    suspend fun gradeReport(token: String, accountId: Long, courseId: Long): CourseGradeReport = network {
+    suspend fun gradeReport(
+        token: String,
+        accountId: Long,
+        courseId: Long,
+        includeCategories: Boolean = true,
+    ): CourseGradeReport = network {
         val result = call(token, "gradereport_user_get_grade_items") {
             add("userid", accountId.toString())
             add("courseid", courseId.toString())
@@ -331,23 +348,30 @@ internal class SceleClient(
                 )
             }
         val categorized = items.any { it.type == "category" } || items.mapNotNull(GradeItem::categoryId).distinct().size > 1
-        val categories = if (categorized) {
-            try {
-                val table = call(token, "gradereport_user_get_grades_table") {
-                    add("userid", accountId.toString())
-                    add("courseid", courseId.toString())
-                } as? JSONObject ?: serviceError()
-                val rows = table.optJSONArray("tables")?.objects().orEmpty()
-                    .firstOrNull { it.optLong("userid") == accountId }?.optJSONArray("tabledata")
-                rows?.let(::gradeCategories).orEmpty()
-            } catch (_: SceleException) {
-                // The table supplies labels only; the grade items already verified access.
-                emptyMap()
-            }
-        } else {
-            emptyMap()
+        val parsed = CourseGradeReport(items, now(), hasCategoryMetadata = !categorized)
+        if (categorized && includeCategories) loadGradeCategories(token, accountId, courseId, parsed) else parsed
+    }
+
+    suspend fun loadGradeCategories(
+        token: String,
+        accountId: Long,
+        courseId: Long,
+        report: CourseGradeReport,
+    ): CourseGradeReport = try {
+        val categories = network {
+            val table = call(token, "gradereport_user_get_grades_table") {
+                add("userid", accountId.toString())
+                add("courseid", courseId.toString())
+            } as? JSONObject ?: serviceError()
+            if (table.optJSONArray("warnings")?.length()?.let { it > 0 } == true) serviceError()
+            val rows = table.optJSONArray("tables")?.objects().orEmpty()
+                .firstOrNull { it.optLong("userid") == accountId }?.optJSONArray("tabledata") ?: serviceError()
+            gradeCategories(rows)
         }
-        CourseGradeReport(items, now(), categories)
+        report.copy(categories = categories, hasCategoryMetadata = true)
+    } catch (_: SceleException) {
+        // keep the verified grade items if the optional labels are unavailable
+        report
     }
 
     suspend fun siteNewsForum(token: String): SiteNewsForum? = network {

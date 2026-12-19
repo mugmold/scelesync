@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,7 @@ import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.courseDeadlines
 import app.scelesync.data.futureOpening
 import app.scelesync.data.filterAndSort
+import app.scelesync.updates.UpdateDestination
 import java.time.Instant
 import kotlinx.coroutines.delay
 
@@ -82,6 +84,9 @@ internal fun SignedInScreen(
     savedCourseReading: SavedCourseReadingLoader,
     fetchCourseReading: CourseReadingLoader,
     onSignOut: () -> Unit,
+    onOpenSettings: () -> Unit,
+    updateDestination: UpdateDestination?,
+    onUpdateOpened: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(DashboardTab.HOME) }
     var courseId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -102,6 +107,19 @@ internal fun SignedInScreen(
     var excludedActivityTypes by rememberSaveable(stateSaver = ActivityTypeFilterSaver) {
         mutableStateOf(emptyList())
     }
+    LaunchedEffect(updateDestination) {
+        val destination = updateDestination ?: return@LaunchedEffect
+        tab = if (destination.courseId != null) DashboardTab.GRADES else DashboardTab.DEADLINES
+        gradeCourseId = destination.courseId
+        deadlineKey = destination.deadlineKey
+        announcementId = null
+        showAnnouncements = false
+        courseId = null
+        courseActivityId = null
+        courseSectionId = null
+        onUpdateOpened()
+    }
+
     val deadlinesList = rememberLazyListState()
     val coursesList = rememberLazyListState()
     val homeList = rememberLazyListState()
@@ -239,6 +257,7 @@ internal fun SignedInScreen(
                     else -> { { onRefresh(true) } }
                 },
                 onSignOut = onSignOut,
+                onOpenSettings = onOpenSettings,
                 syncedAt = when {
                     browsingContents -> outline?.syncedAt.takeUnless { courseError == R.string.error_cache }
                     viewingGrades -> {

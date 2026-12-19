@@ -345,6 +345,45 @@ class SceleClientTest {
     }
 
     @Test
+    fun aRepeatedAnnouncementPageCanBeRetriedWithoutReopeningTheApp() {
+        val forum = SiteNewsForum(42, 2)
+        val latest = Announcement(2, "Latest", null, "", emptyList())
+        val older = Announcement(1, "Older", null, "", emptyList())
+        val first = AnnouncementPage(listOf(latest), emptySet(), partial = false, hasMore = true)
+        val archive = AnnouncementArchive().refresh(forum, first)
+
+        val repeated = archive.append(first.copy(hasMore = false))
+        assertEquals(listOf(latest), repeated.items)
+        assertEquals(1, repeated.nextPage)
+        assertTrue(repeated.partial)
+
+        val recovered = repeated.refresh(forum, first).append(first.copy(items = listOf(older), hasMore = false))
+        assertEquals(listOf(latest, older), recovered.items)
+        assertNull(recovered.nextPage)
+        assertFalse(recovered.partial)
+    }
+
+    @Test
+    fun repeatingTheSecondAnnouncementPageDoesNotSkipTheThirdPage() {
+        val forum = SiteNewsForum(42, 4)
+        fun item(id: Long) = Announcement(id, "Announcement $id", null, "", emptyList())
+        val first = AnnouncementPage(listOf(item(4)), emptySet(), partial = false, hasMore = true)
+        val second = first.copy(items = listOf(item(3), item(2)))
+        val archive = AnnouncementArchive().refresh(forum, first).append(second)
+
+        val repeated = archive.append(second.copy(items = second.items.reversed(), hasMore = false))
+        assertEquals(archive.items, repeated.items)
+        assertEquals(2, repeated.nextPage)
+        assertTrue(repeated.partial)
+
+        val overlapping = second.copy(items = listOf(item(2), item(1)), hasMore = false)
+        val complete = repeated.append(overlapping)
+        assertEquals(listOf(4L, 3L, 2L, 1L), complete.items.map(Announcement::id))
+        assertNull(complete.nextPage)
+        assertFalse(complete.partial)
+    }
+
+    @Test
     fun distinguishesExpiredSessionsFromMoodleAccessErrors() = runBlocking {
         val expired = client { _, _ -> """{"exception":"moodle_exception","errorcode":"invalidtoken"}""" }
         val denied = client { _, _ -> """{"exception":"moodle_exception","errorcode":"accessexception"}""" }
@@ -722,6 +761,64 @@ class SceleClientTest {
     }
 
     @Test
+    fun aSingleQuestionnaireWindowPublishesItsCloseTimeAndPrefersAnExplicitCloseEvent() = runBlocking {
+        val course = Course(12, "Course", "A")
+        val client = client { _, form ->
+            when (form["wsfunction"]) {
+                "core_calendar_get_calendar_events" -> """
+                    {"events":[
+                      {"id":1,"courseid":12,"modulename":"questionnaire","instance":8,"timestart":100,
+                       "timeduration":60,"eventtype":"open","name":"Survey window"},
+                      {"id":2,"courseid":12,"modulename":"questionnaire","instance":9,"timestart":200,
+                       "timeduration":60,"eventtype":"open","name":"Survey opens"},
+                      {"id":3,"courseid":12,"modulename":"questionnaire","instance":9,"timestart":250,
+                       "eventtype":"close","name":"Survey closes"},
+                      {"id":4,"courseid":12,"modulename":"questionnaire","instance":10,"timestart":300,
+                       "eventtype":"open","name":"No close time"}
+                    ],"warnings":[]}
+                """.trimIndent()
+                "mod_forum_get_forums_by_courses" -> "[]"
+                else -> error("Unexpected request")
+            }
+        }
+
+        val schedules = client.calendarSchedules("test-token", listOf(course))
+        val deadlines = courseDeadlines(listOf(course), emptyList(), schedules, emptyMap())
+        assertEquals(listOf(Instant.ofEpochSecond(160), Instant.ofEpochSecond(250)), deadlines.map(Deadline::dueAt))
+        assertEquals(listOf(Instant.ofEpochSecond(100), Instant.ofEpochSecond(200)), deadlines.map(Deadline::opensAt))
+        assertNull(schedules.single { it.instanceId == 10L }.dueAt)
+    }
+
+    @Test
+    fun calendarFailureKeepsVerifiedAssignmentAndQuizChangesAndTheCachedCalendar() = runBlocking {
+        val course = Course(12, "Course", "A")
+        val cachedCalendar = CalendarSchedule(1, course.id, 8, "feedback", "Feedback", Instant.ofEpochSecond(60), null, "")
+        val client = client { _, form ->
+            when (form["wsfunction"]) {
+                "mod_assign_get_assignments" -> """
+                    {"courses":[{"id":12,"assignments":[{"id":3,"cmid":13,"name":"Assignment","duedate":90}]}],
+                     "warnings":[]}
+                """.trimIndent()
+                "mod_quiz_get_quizzes_by_courses" -> """
+                    {"quizzes":[{"id":4,"coursemodule":14,"course":12,"name":"Quiz","timeclose":100}],
+                     "warnings":[]}
+                """.trimIndent()
+                "core_calendar_get_calendar_events" -> """{"events":[],"warnings":[{"item":"course","itemid":12}]}"""
+                else -> error("Unexpected request")
+            }
+        }
+
+        val result = client.syncDeadlines("test-token", listOf(course), emptyList(), listOf(cachedCalendar))
+        assertEquals(listOf("Assignment", "Quiz"), result.assignments.map(Assignment::title))
+        assertEquals(setOf(course.id), result.assignmentCourses)
+        assertEquals(setOf(course.id), result.quizCourses)
+        assertEquals(listOf(cachedCalendar), result.calendar)
+        assertFalse(result.calendarVerified)
+        assertTrue(result.partial)
+        assertEquals(SceleFailure.SERVICE, result.error?.failure)
+    }
+
+    @Test
     fun readsOnlyTheCurrentStudentsVisibleGradesAndPreservesFormattedValues() = runBlocking {
         val client = client { _, form ->
             assertEquals("42", form["userid"])
@@ -771,6 +868,26 @@ class SceleClientTest {
         assertEquals(2, report.items.size)
         assertEquals(19L, report.items.last().categoryInstanceId)
         assertTrue(report.categories.isEmpty())
+    }
+
+    @Test
+    fun gradeCategoryEnrichmentUsesFreshCachedItems() = runBlocking {
+        val checkedAt = Instant.parse("2026-12-19T03:00:00Z")
+        val cached = CourseGradeReport(emptyList(), checkedAt, hasCategoryMetadata = false)
+        val client = client { _, form ->
+            assertEquals("gradereport_user_get_grades_table", form["wsfunction"])
+            """
+                {"tables":[{"userid":42,"tabledata":[
+                    {"itemname":{"id":"cat_19_42","class":"level1","content":"Programming"}}
+                ]}],"warnings":[]}
+            """.trimIndent()
+        }
+
+        val enriched = client.loadGradeCategories("test-token", 42, 12, cached)
+        assertTrue(enriched.hasCategoryMetadata)
+        assertEquals("Programming", enriched.categories[19L]?.name)
+        assertEquals(checkedAt, enriched.syncedAt)
+        assertEquals(cached.items, enriched.items)
     }
 
     private suspend fun failureFrom(action: suspend () -> Any?): SceleFailure {

@@ -64,13 +64,14 @@ internal data class AnnouncementArchive(
         val pageNumber = nextPage ?: return this
         if (page.partial) return keepIncompletePage(page)
 
-        val repeatedFirstPage = page.hasMore && page.items.isNotEmpty() &&
-            page.items.map(Announcement::id) == firstPageIds
+        val loadedIds = items.mapTo(HashSet(), Announcement::id)
+        if (page.items.isNotEmpty() && page.items.all { it.id in loadedIds }) return keepIncompletePage(page)
+
         return copy(
             items = page.mergeWith(items),
             firstPageIds = firstPageIds.filterNot { it in page.inaccessibleIds },
-            nextPage = if (page.hasMore && !repeatedFirstPage) pageNumber + 1 else null,
-            partial = firstPagePartial || repeatedFirstPage,
+            nextPage = if (page.hasMore) pageNumber + 1 else null,
+            partial = firstPagePartial,
         )
     }
 

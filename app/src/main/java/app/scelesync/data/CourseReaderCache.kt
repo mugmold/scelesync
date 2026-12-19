@@ -28,18 +28,31 @@ internal class CourseReaderCache(noBackupDirectory: File) {
         var page = 0
         while (combined.hasMore) {
             val next = readEntry(token, request.copy(page = page + 1))?.reading as? CourseReading.Forum ?: break
-            if (next.forumId != firstPage.forumId) break
-            combined = combined.append(next)
+            val appended = combined.append(next)
+            if (appended.partial) break
+            combined = appended
             page++
         }
         first.copy(reading = combined, firstForumPage = firstPage, lastForumPage = page)
     }
 
     private suspend fun readEntry(token: String, request: CourseReadRequest): SavedCourseReading? {
-        val raw = location(request).read() ?: return null
-        val value = JSONObject(raw.decodeToString())
-        if (value.optString("session") != fingerprint(token)) return null
-        return SavedCourseReading(value.toReading(request), value.date("savedAt") ?: Instant.EPOCH)
+        return try {
+            val raw = location(request).read() ?: return null
+            val value = JSONObject(raw.decodeToString())
+            if (value.optString("session") != fingerprint(token)) return null
+
+            val reading = value.toReading(request)
+            if (request is CourseReadRequest.Forum && request.forumId != null &&
+                reading is CourseReading.Forum && reading.forumId != request.forumId
+            ) return null
+
+            SavedCourseReading(reading, value.date("savedAt") ?: Instant.EPOCH)
+        } catch (_: LocalStorageException) {
+            null
+        } catch (_: JSONException) {
+            null
+        }
     }
 
     suspend fun write(
@@ -51,7 +64,7 @@ internal class CourseReaderCache(noBackupDirectory: File) {
         if (!canSave()) return@onDisk false
         if (request is CourseReadRequest.Forum && request.page == 0 && content is CourseReading.Forum) {
             val previous = readEntry(token, request)?.reading as? CourseReading.Forum
-            if (previous != null && (!previous.sameFirstPageOrder(content) || previous.hasMore != content.hasMore)) {
+            if (previous == null || !previous.sameFirstPageOrder(content) || previous.hasMore != content.hasMore) {
                 clearForumPages(request)
             }
         }

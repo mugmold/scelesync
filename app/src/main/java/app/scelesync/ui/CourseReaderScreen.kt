@@ -115,10 +115,9 @@ internal fun CourseForumScreen(
                 }
                 firstPage = incomingPage
             } else {
-                loaded = (previous?.append(incomingPage) ?: incomingPage).copy(
-                    partial = firstPage?.partial == true || incomingPage.partial,
-                )
-                if (!incomingPage.partial) loadedThrough = page
+                val appended = previous?.append(incomingPage) ?: incomingPage
+                loaded = appended.copy(partial = firstPage?.partial == true || appended.partial)
+                if (!appended.partial) loadedThrough = page
             }
         } else if (failure == R.string.error_access) {
             loaded = null

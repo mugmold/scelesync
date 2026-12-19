@@ -25,15 +25,17 @@ import app.scelesync.data.SceleException
 import app.scelesync.data.SceleFailure
 import app.scelesync.data.RefreshSchedule
 import app.scelesync.data.SessionStore
-import app.scelesync.data.TrackedActivityKind
 import app.scelesync.data.SavedCourseReading
 import app.scelesync.data.isFresh
-import app.scelesync.data.reconcileWith
 import app.scelesync.data.refreshRetryAt
-import app.scelesync.data.retainEnrolledCourses
+import app.scelesync.data.stopsFurtherSync
+import app.scelesync.data.syncDeadlines
+import app.scelesync.data.withCourses
+import app.scelesync.updates.BackgroundUpdates
 import java.time.Instant
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +55,7 @@ internal sealed interface SceleUiState {
         val dashboardSyncedAt: Instant? = null,
         val busy: Boolean = true,
         val backgroundSync: Boolean = false,
+        val checkingUpdates: Boolean = false,
         val partial: Boolean = false,
         val error: Int? = null,
         val news: AnnouncementArchive = AnnouncementArchive(),
@@ -68,7 +71,8 @@ internal sealed interface SceleUiState {
         val gradeReports: Map<Long, CourseGradeReport> = emptyMap(),
         val gradeErrors: Map<Long?, Int> = emptyMap(),
     ) : SceleUiState {
-        val isSyncing get() = busy || backgroundSync || loadingMoreAnnouncements
+        val isSyncing get() = hasForegroundSync || checkingUpdates
+        val hasForegroundSync get() = busy || backgroundSync || loadingMoreAnnouncements
         val announcements get() = news.items
         val announcementsPartial get() = news.partial
     }
@@ -80,6 +84,7 @@ internal class SceleViewModel(
     private val cache: DashboardCache,
     private val readerCache: CourseReaderCache,
     private val imageCache: PreviewImageCache,
+    private val updates: BackgroundUpdates,
 ) : ViewModel() {
     private class Session(val token: String, val account: Account)
 
@@ -103,8 +108,18 @@ internal class SceleViewModel(
     private val gradeSchedules = mutableMapOf<Long?, RefreshSchedule>()
     private val readerNextChecks = mutableMapOf<CourseReadRequest, ReaderCheck>()
     private val readerRefreshLock = Mutex()
+    private var appliedUpdate: BackgroundUpdates.SavedUpdate? = null
 
     init {
+        viewModelScope.launch {
+            updates.run.collect { run ->
+                if (run.sessionExpired && session != null && updates.sessionExpired) {
+                    clearOutsideRefresh(R.string.error_expired)
+                } else {
+                    applyBackgroundRun()
+                }
+            }
+        }
         restore()
     }
 
@@ -122,20 +137,25 @@ internal class SceleViewModel(
 
         mutableState.value = SceleUiState.SignedOut(busy = true)
         viewModelScope.launch {
-            try {
-                val token = client.signIn(username.trim(), password)
-                val account = client.account(token)
-                store.write(token)
-                startSession(token, account)
-            } catch (error: SceleException) {
-                mutableState.value = SceleUiState.SignedOut(error = error.failure.message)
-            } catch (_: LocalStorageException) {
-                mutableState.value = SceleUiState.SignedOut(error = R.string.error_storage)
+            updates.snapshotLock.withLock {
+                try {
+                    val token = client.signIn(username.trim(), password)
+                    val account = client.account(token)
+                    store.write(token)
+                    updates.prepareSignInPrompt()
+                    startSession(token, account)
+                } catch (error: SceleException) {
+                    mutableState.value = SceleUiState.SignedOut(error = error.failure.message)
+                } catch (_: LocalStorageException) {
+                    mutableState.value = SceleUiState.SignedOut(error = R.string.error_storage)
+                }
             }
+            refresh(force = false)
         }
     }
 
     fun refresh(force: Boolean) {
+        applyBackgroundRun()
         val current = mutableState.value as? SceleUiState.SignedIn ?: return
         val active = session ?: return
         if (current.isSyncing) return
@@ -149,11 +169,11 @@ internal class SceleViewModel(
             current.courses.isNotEmpty() || current.announcements.isNotEmpty()
         val visible = force || !cached
         val loading = current.copy(busy = visible, backgroundSync = !visible)
-        mutableState.value = loading
-        viewModelScope.launch { syncDashboard(active, loading, force, refreshWork, refreshNews) }
+        launchRefresh(loading) { syncDashboard(active, loading, force, refreshWork, refreshNews) }
     }
 
     fun refreshCourseOutline(courseId: Long, force: Boolean) {
+        applyBackgroundRun()
         val active = session ?: return
         val current = state.value as? SceleUiState.SignedIn ?: return
         if (current.isSyncing || current.courses.none { it.id == courseId }) return
@@ -164,19 +184,19 @@ internal class SceleViewModel(
 
         val showProgress = force || lastSaved == null
         val loading = current.copy(busy = showProgress, backgroundSync = !showProgress)
-        mutableState.value = loading
-        viewModelScope.launch {
-            val attempt = syncCourseOutline(active, loading, courseId) ?: return@launch
-            if (session !== active) return@launch
+        launchRefresh(loading) {
+            val attempt = syncCourseOutline(active, loading, courseId) ?: return@launchRefresh
+            if (session !== active) return@launchRefresh
             val completed = attempt.state.copy(busy = false, backgroundSync = false)
             val saved = saveUpdatedSnapshot(active, current, completed)
-            if (session !== active) return@launch
+            if (session !== active) return@launchRefresh
             schedule.record(courseId !in saved.courseOutlineErrors, attempt.error)
             mutableState.value = saved
         }
     }
 
     fun refreshGrades(courseId: Long?, force: Boolean) {
+        applyBackgroundRun()
         val active = session ?: return
         val current = state.value as? SceleUiState.SignedIn ?: return
         if (current.isSyncing || courseId != null && current.courses.none { it.id == courseId }) return
@@ -188,12 +208,12 @@ internal class SceleViewModel(
         if (!force && !schedule.isDue(lastSaved.takeUnless { metadataMissing }, Instant.now())) return
 
         val showProgress = force || lastSaved == null
-        mutableState.value = current.copy(busy = showProgress, backgroundSync = !showProgress)
-        viewModelScope.launch {
-            val attempt = syncGrades(active, current, courseId) ?: return@launch
-            if (session !== active) return@launch
+        launchRefresh(current.copy(busy = showProgress, backgroundSync = !showProgress)) {
+            val labelsOnly = !force && metadataMissing && lastSaved.isFresh()
+            val attempt = syncGrades(active, current, courseId, labelsOnly) ?: return@launchRefresh
+            if (session !== active) return@launchRefresh
             val saved = saveUpdatedSnapshot(active, current, attempt.state.copy(busy = false, backgroundSync = false))
-            if (session !== active) return@launch
+            if (session !== active) return@launchRefresh
             val hasMetadata = saved.gradeReports[courseId]?.hasCategoryMetadata != false
             schedule.record(courseId !in saved.gradeErrors && hasMetadata, attempt.error)
             mutableState.value = saved
@@ -204,11 +224,18 @@ internal class SceleViewModel(
         active: Session,
         current: SceleUiState.SignedIn,
         courseId: Long?,
+        labelsOnly: Boolean = false,
     ): SyncAttempt? = try {
         val updated = if (courseId == null) {
             current.copy(gradeOverview = client.gradeOverview(active.token, active.account.id))
         } else {
-            val report = client.gradeReport(active.token, active.account.id, courseId)
+            val cached = current.gradeReports[courseId]
+            val report = if (labelsOnly && cached != null) {
+                client.loadGradeCategories(active.token, active.account.id, courseId, cached)
+            } else {
+                client.gradeReport(active.token, active.account.id, courseId)
+            }
+            if (session === active && !labelsOnly) updates.reconcileGradeNotifications(courseId, report)
             current.copy(gradeReports = current.gradeReports + (courseId to report))
         }
         SyncAttempt(updated.copy(gradeErrors = updated.gradeErrors - courseId))
@@ -219,12 +246,13 @@ internal class SceleViewModel(
             clearSession(R.string.error_expired)
             null
         } else {
+            val denied = error.failure == SceleFailure.ACCESS_DENIED
+            if (denied && courseId != null) updates.reconcileGradeNotifications(courseId, null)
             SyncAttempt(current.copy(
                 gradeErrors = current.gradeErrors + (courseId to error.failure.message),
                 retryHintAt = TimeSource.Monotonic.markNow(),
-                gradeReports = if (error.failure == SceleFailure.ACCESS_DENIED && courseId != null) {
-                    current.gradeReports - courseId
-                } else current.gradeReports,
+                gradeOverview = current.gradeOverview.takeUnless { denied && courseId == null },
+                gradeReports = if (denied && courseId != null) current.gradeReports - courseId else current.gradeReports,
             ), error)
         }
     }
@@ -325,7 +353,7 @@ internal class SceleViewModel(
             if (session === active) {
                 if (!paging && canRead(request)) readerNextChecks[key] = ReaderCheck(refreshRetryAt(error), error)
                 when (error.failure) {
-                    SceleFailure.SESSION_EXPIRED -> clearSession(R.string.error_expired)
+                    SceleFailure.SESSION_EXPIRED -> clearOutsideRefresh(R.string.error_expired)
                     SceleFailure.ACCESS_DENIED -> {
                         if (request is CourseReadRequest.Forum) {
                             readerNextChecks.keys.removeAll { it is CourseReadRequest.Thread &&
@@ -369,22 +397,22 @@ internal class SceleViewModel(
     }
 
     fun loadMoreAnnouncements() {
+        applyBackgroundRun()
         val current = mutableState.value as? SceleUiState.SignedIn ?: return
         val active = session ?: return
         val forum = current.news.forum ?: return
         val nextPage = current.news.nextPage ?: return
         if (current.isSyncing) return
 
-        mutableState.value = current.copy(loadingMoreAnnouncements = true)
-        viewModelScope.launch {
+        launchRefresh(current.copy(loadingMoreAnnouncements = true)) {
             try {
                 val page = client.announcementPage(active.token, forum, nextPage)
-                if (session !== active) return@launch
+                if (session !== active) return@launchRefresh
                 val updated = current.copy(news = current.news.append(page), loadMoreError = null)
                 val saved = saveUpdatedSnapshot(active, current, updated)
                 if (session === active) mutableState.value = saved
             } catch (error: SceleException) {
-                if (session !== active) return@launch
+                if (session !== active) return@launchRefresh
                 if (error.failure == SceleFailure.SESSION_EXPIRED) {
                     clearSession(R.string.error_expired)
                 } else {
@@ -397,15 +425,71 @@ internal class SceleViewModel(
         }
     }
 
+    private fun launchRefresh(loading: SceleUiState.SignedIn, refresh: suspend () -> Unit) {
+        if (!updates.snapshotLock.tryLock()) return
+        mutableState.value = loading
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                refresh()
+            } finally {
+                updates.snapshotLock.unlock()
+            }
+        }
+    }
+
+    private fun applyBackgroundRun() {
+        val current = mutableState.value as? SceleUiState.SignedIn ?: return
+        val run = updates.run.value
+        val result = run.result
+        if (result == null || result === appliedUpdate || result.token != session?.token) {
+            if (current.checkingUpdates != run.running) mutableState.value = current.copy(checkingUpdates = run.running)
+            return
+        }
+
+        appliedUpdate = result
+        val snapshot = result.snapshot
+        val ids = snapshot.courses.mapTo(HashSet(), Course::id)
+        if (!snapshot.partial && snapshot.syncedAt != current.syncedAt) workSchedule.record(true)
+        val refreshedGrades = snapshot.gradeReports.keys.filter { snapshot.gradeReports[it] != current.gradeReports[it] }.toSet()
+        val overviewRefreshed = snapshot.gradeOverview != current.gradeOverview
+        refreshedGrades.forEach { gradeSchedules[it]?.record(true) }
+        if (overviewRefreshed) gradeSchedules[null]?.record(true)
+        outlineSchedules.keys.retainAll(ids)
+        gradeSchedules.keys.removeAll { it != null && it !in ids }
+        readerNextChecks.keys.removeAll { it.courseId !in ids }
+
+        mutableState.value = current.copy(
+            courses = snapshot.courses,
+            assignments = snapshot.assignments,
+            calendarSchedules = snapshot.calendarSchedules,
+            courseOutlines = snapshot.courseOutlines,
+            courseOutlineErrors = current.courseOutlineErrors.filterKeys { it in ids },
+            syncedAt = snapshot.syncedAt,
+            partial = snapshot.partial,
+            error = current.error.takeIf { snapshot.partial || snapshot.syncedAt == current.syncedAt },
+            gradeOverview = snapshot.gradeOverview,
+            gradeReports = snapshot.gradeReports,
+            gradeErrors = current.gradeErrors.filterKeys { id ->
+                if (id == null) !overviewRefreshed else id in ids && id !in refreshedGrades
+            },
+            checkingUpdates = run.running,
+        )
+    }
+
     fun signOut() {
-        val current = mutableState.value
-        when (current) {
+        when (val current = mutableState.value) {
             is SceleUiState.Restoring -> if (current.error == null) return
-            is SceleUiState.SignedIn -> if (current.isSyncing) return
+            is SceleUiState.SignedIn -> if (current.hasForegroundSync) return
             is SceleUiState.SignedOut -> return
         }
+        viewModelScope.launch { clearOutsideRefresh() }
+    }
+
+    private suspend fun clearOutsideRefresh(message: Int? = null) = withContext(NonCancellable) {
+        session = null
         mutableState.value = SceleUiState.Restoring()
-        viewModelScope.launch { clearSession() }
+        updates.setEnabled(false)
+        updates.snapshotLock.withLock { clearSession(message) }
     }
 
     private fun restore() {
@@ -415,18 +499,28 @@ internal class SceleViewModel(
             try {
                 val token = store.read()
                 if (token == null) {
+                    if (updates.settings.value.enabled || updates.settings.value.showGradeValues) {
+                        updates.snapshotLock.withLock { updates.clearAccount() }
+                    }
                     mutableState.value = SceleUiState.SignedOut()
                 } else {
+                    val earlierUpdate = updates.run.value.result
                     val saved = try {
                         cache.read(token)
                     } catch (_: LocalStorageException) {
                         null
                     }
-                    startSession(token, saved?.account ?: client.account(token), saved)
+                    if (updates.sessionExpired) throw SceleException(SceleFailure.SESSION_EXPIRED)
+                    val account = saved?.account ?: client.account(token)
+                    if (updates.sessionExpired) throw SceleException(SceleFailure.SESSION_EXPIRED)
+
+                    val latest = updates.run.value.result
+                    val snapshot = latest?.takeIf { it !== earlierUpdate && it.token == token }?.snapshot ?: saved
+                    startSession(token, account, snapshot)
                 }
             } catch (error: SceleException) {
                 if (error.failure == SceleFailure.SESSION_EXPIRED) {
-                    clearSession(R.string.error_expired)
+                    clearOutsideRefresh(R.string.error_expired)
                 } else {
                     restoreRetryAt = refreshRetryAt(error)
                     mutableState.value = SceleUiState.Restoring(error.failure.message)
@@ -434,14 +528,16 @@ internal class SceleViewModel(
             } catch (_: LocalStorageException) {
                 mutableState.value = SceleUiState.Restoring(R.string.error_storage)
             }
+            refresh(force = false)
         }
     }
 
-    private suspend fun startSession(token: String, account: Account, saved: DashboardSnapshot? = null) {
+    private fun startSession(token: String, account: Account, saved: DashboardSnapshot? = null) {
         val active = Session(token, account)
         val loading = SceleUiState.SignedIn(
             accountName = account.name,
             busy = false,
+            checkingUpdates = updates.run.value.running,
             courses = saved?.courses.orEmpty(),
             assignments = saved?.assignments.orEmpty(),
             syncedAt = saved?.syncedAt,
@@ -455,8 +551,9 @@ internal class SceleViewModel(
             gradeReports = saved?.gradeReports.orEmpty(),
         )
         session = active
+        appliedUpdate = updates.run.value.result
         mutableState.value = loading
-        refresh(force = false)
+        updates.schedule()
     }
 
     private suspend fun syncDashboard(
@@ -563,36 +660,34 @@ internal class SceleViewModel(
             if (session !== active) return null
             enrollmentChecked = true
             val enrolledIds = courses.mapTo(HashSet(), Course::id)
+            val enrolled = current.toSnapshot(active.account).withCourses(courses)
             loading = current.copy(
                 courses = courses,
-                assignments = current.assignments.retainEnrolledCourses(courses),
-                calendarSchedules = current.calendarSchedules.filter { it.courseId in enrolledIds },
-                gradeReports = current.gradeReports.filterKeys { it in enrolledIds },
+                assignments = enrolled.assignments,
+                calendarSchedules = enrolled.calendarSchedules,
+                gradeOverview = enrolled.gradeOverview,
+                gradeReports = enrolled.gradeReports,
                 gradeErrors = current.gradeErrors.filterKeys { it == null || it in enrolledIds },
-                courseOutlines = current.courseOutlines.filterKeys { it in enrolledIds },
+                courseOutlines = enrolled.courseOutlines,
                 courseOutlineErrors = current.courseOutlineErrors.filterKeys { it in enrolledIds },
             )
             mutableState.value = loading
             outlineSchedules.keys.retainAll(enrolledIds)
             gradeSchedules.keys.removeAll { it != null && it !in enrolledIds }
             readerNextChecks.keys.removeAll { it.courseId !in enrolledIds }
+            if (current.courses.any { it.id !in enrolledIds }) updates.reconcileEnrolledNotifications(enrolledIds)
             readerCache.retainCourses(enrolledIds)
             if (session !== active) return null
-            val assignmentFeed = client.assignments(active.token, courses)
-            val (oldQuizzes, oldAssignments) = loading.assignments.partition { it.kind == TrackedActivityKind.Quiz }
-            val freshAssignments = assignmentFeed.reconcileWith(oldAssignments)
-            loading = loading.copy(assignments = freshAssignments + oldQuizzes)
 
-            val quizFeed = client.quizzes(active.token, courses)
-            val partial = assignmentFeed.isPartial || quizFeed.isPartial
-            loading = loading.copy(assignments = freshAssignments + quizFeed.reconcileWith(oldQuizzes))
-            val calendar = client.calendarSchedules(active.token, courses)
+            val work = client.syncDeadlines(active.token, courses, loading.assignments, loading.calendarSchedules)
+            if (session !== active) return null
             SyncAttempt(loading.copy(
-                calendarSchedules = calendar,
-                syncedAt = if (partial) current.syncedAt else Instant.now(),
-                partial = partial,
-                error = null,
-            ))
+                assignments = work.assignments,
+                calendarSchedules = work.calendar,
+                syncedAt = if (work.partial) current.syncedAt else Instant.now(),
+                partial = work.partial,
+                error = work.error?.failure?.message,
+            ), work.error)
         } catch (error: SceleException) {
             if (session !== active) return null
             if (error.failure == SceleFailure.SESSION_EXPIRED) {
@@ -658,12 +753,6 @@ internal class SceleViewModel(
         gradeReports = gradeReports,
     )
 
-    private fun SceleFailure?.stopsFurtherSync(): Boolean = when (this) {
-        SceleFailure.RATE_LIMITED, SceleFailure.SERVICE_BUSY, SceleFailure.ACCOUNT_SERVICE_UNAVAILABLE,
-        SceleFailure.TIMEOUT, SceleFailure.CONNECTION, SceleFailure.DNS, SceleFailure.TLS -> true
-        else -> false
-    }
-
     private suspend fun clearSession(message: Int? = null) = withContext(NonCancellable) {
         session = null
         mutableState.value = SceleUiState.Restoring()
@@ -671,10 +760,13 @@ internal class SceleViewModel(
         workSchedule = RefreshSchedule()
         newsSchedule = RefreshSchedule()
         gradeSchedules.clear()
+        appliedUpdate = null
         outlineSchedules.clear()
         readerNextChecks.clear()
+        updates.setEnabled(false)
         try {
             store.clear()
+            updates.clearAccount()
             cache.clear()
             readerCache.clear()
             imageCache.clear()

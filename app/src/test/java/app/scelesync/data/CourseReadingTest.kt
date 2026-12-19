@@ -42,6 +42,22 @@ class CourseReadingTest {
     }
 
     @Test
+    fun aPageFromAnotherForumKeepsTheCurrentListUntilTheRightPageArrives() {
+        val first = CourseReading.Forum(7, "", emptyList(), listOf(discussion(1)), true, false)
+        val mismatched = first.copy(forumId = 9, discussions = listOf(discussion(2)), hasMore = false)
+
+        val pending = first.append(mismatched)
+        assertEquals(listOf(1L), pending.discussions.map(ForumDiscussion::id))
+        assertTrue(pending.hasMore)
+        assertTrue(pending.partial)
+
+        val recovered = pending.append(mismatched.copy(forumId = first.forumId))
+        assertEquals(listOf(1L, 2L), recovered.discussions.map(ForumDiscussion::id))
+        assertFalse(recovered.hasMore)
+        assertFalse(recovered.partial)
+    }
+
+    @Test
     fun cachedDataStaysFreshForFiveMinutes() {
         val savedAt = Instant.parse("2026-12-16T10:00:00Z")
 

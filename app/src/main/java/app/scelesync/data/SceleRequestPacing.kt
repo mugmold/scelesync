@@ -24,8 +24,8 @@ internal class SceleRequestPacing(
     suspend fun awaitSlot() {
         while (true) {
             val wait = lock.withLock {
-                val cooldown = loadCooldown()
-                if (cooldown != null && cooldown.until.isAfter(now())) {
+                val cooldown = activeCooldown()
+                if (cooldown != null) {
                     throw SceleException(cooldown.failure, cooldown.until)
                 }
 
@@ -39,6 +39,10 @@ internal class SceleRequestPacing(
             pause(wait)
         }
     }
+
+    suspend fun isCoolingDown(): Boolean = lock.withLock { activeCooldown() != null }
+
+    private fun activeCooldown(): ServerCooldown? = loadCooldown()?.takeIf { it.until.isAfter(now()) }
 
     suspend fun recordCooldown(cooldown: ServerCooldown): ServerCooldown = lock.withLock {
         val previous = loadCooldown()

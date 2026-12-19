@@ -1,69 +1,97 @@
 package app.scelesync
 
-import android.content.pm.ApplicationInfo
+import android.content.Intent
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.core.os.BundleCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import app.scelesync.data.CourseReaderCache
-import app.scelesync.data.DashboardCache
-import app.scelesync.data.PreviewImageCache
-import app.scelesync.data.SceleClient
-import app.scelesync.data.ServerCooldownStore
-import app.scelesync.data.SessionStore
+import app.scelesync.ui.NotificationSettings
 import app.scelesync.ui.ProvideDeviceTimeZone
 import app.scelesync.ui.SceleScreen
 import app.scelesync.ui.SceleTheme
-import java.io.File
+import app.scelesync.updates.UpdateDestination
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
+    private val services get() = application as SceleApplication
+    private val updateIntent = MutableStateFlow<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val pending = if (savedInstanceState == null) intent
+            else BundleCompat.getParcelable(savedInstanceState, UPDATE_INTENT, Intent::class.java)
+        readUpdateIntent(pending)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
             val model = viewModel {
-                val diagnostic: ((String) -> Unit)? = if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-                    { message -> Log.d("SceleSyncNetwork", message) }
-                } else {
-                    null
-                }
                 SceleViewModel(
-                    SceleClient(
-                        diagnostic = diagnostic,
-                        cooldownStore = ServerCooldownStore(File(noBackupFilesDir, "scele-server-cooldown")),
-                    ),
-                    SessionStore(noBackupFilesDir),
-                    DashboardCache(noBackupFilesDir),
-                    CourseReaderCache(noBackupFilesDir),
-                    PreviewImageCache(noBackupFilesDir),
+                    services.client,
+                    services.sessions,
+                    services.dashboardCache,
+                    services.readerCache,
+                    services.imageCache,
+                    services.updates,
                 )
             }
             val state by model.state.collectAsStateWithLifecycle()
+            val pendingUpdate by updateIntent.collectAsStateWithLifecycle()
+            val settings by services.updates.settings.collectAsStateWithLifecycle()
+            val destination = pendingUpdate?.let { UpdateDestination.from(it, settings.generation) }
             SceleTheme {
                 ProvideDeviceTimeZone {
-                    SceleScreen(
-                        state = state,
-                        onSignIn = model::signIn,
-                        onRefresh = model::refresh,
-                        onRefreshGrades = model::refreshGrades,
-                        onRefreshCourseOutline = model::refreshCourseOutline,
-                        onLoadMoreAnnouncements = model::loadMoreAnnouncements,
-                        loadPreviewImage = model::loadPreviewImage,
-                        savedCourseReading = model::savedCourseReading,
-                        fetchCourseReading = model::fetchCourseReading,
-                        onRetryRestore = model::retryRestore,
-                        onSignOut = model::signOut,
-                    )
+                    NotificationSettings(services.updates, state is SceleUiState.SignedIn) { openSettings ->
+                        SceleScreen(
+                            state = state,
+                            onSignIn = model::signIn,
+                            onRefresh = model::refresh,
+                            onRefreshGrades = model::refreshGrades,
+                            onRefreshCourseOutline = model::refreshCourseOutline,
+                            onLoadMoreAnnouncements = model::loadMoreAnnouncements,
+                            loadPreviewImage = model::loadPreviewImage,
+                            savedCourseReading = model::savedCourseReading,
+                            fetchCourseReading = model::fetchCourseReading,
+                            onRetryRestore = model::retryRestore,
+                            onSignOut = model::signOut,
+                            onOpenSettings = openSettings,
+                            updateDestination = destination,
+                            onUpdateOpened = { updateIntent.compareAndSet(pendingUpdate, null) },
+                        )
+                    }
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        services.updates.refreshPermission()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readUpdateIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putParcelable(UPDATE_INTENT, updateIntent.value)
+    }
+
+    private fun readUpdateIntent(intent: Intent?) {
+        val generation = services.updates.settings.value.generation
+        updateIntent.value = intent?.takeIf { UpdateDestination.from(it, generation) != null }
+    }
+
+    private companion object {
+        const val UPDATE_INTENT = "update_intent"
     }
 }
