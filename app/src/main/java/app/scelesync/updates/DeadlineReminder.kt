@@ -28,8 +28,11 @@ internal val DiscussionReminderWindows = setOf(
     ReminderWindow.HOURS_12, ReminderWindow.HOURS_3,
 )
 
-internal fun reminderWindowsFor(module: String, submissionWindows: Set<ReminderWindow>): Set<ReminderWindow> =
-    if (module == "forum" || module == "questionnaire") DiscussionReminderWindows else submissionWindows
+internal fun reminderWindowsFor(
+    module: String,
+    submissionWindows: Set<ReminderWindow>,
+    discussionWindows: Set<ReminderWindow> = DiscussionReminderWindows,
+): Set<ReminderWindow> = if (module == "forum" || module == "questionnaire") discussionWindows else submissionWindows
 
 internal data class ReminderDelivery(
     val deadlineKey: String,

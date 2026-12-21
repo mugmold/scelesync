@@ -42,7 +42,7 @@ class DeadlineReminderScannerTest {
         val assignment = Assignment(8, 3, "Lab", course, due, null, "", emptyList())
         val deadline = Deadline("activity-3", assignment.title, course, "assign", due, null, assignment = assignment)
         val batch = ReminderBatch(listOf(deadline), emptyMap(), emptyMap(), emptySet())
-        val windows = { setOf(ReminderWindow.HOUR_1, ReminderWindow.MINUTES_10) }
+        val windows = { _: String -> setOf(ReminderWindow.HOUR_1, ReminderWindow.MINUTES_10) }
         val notices = mutableListOf<SceleUpdate.DeadlineReminder>()
 
         val first = scanner.scan("test-token", 42, batch, windows) { notices.add(it) }

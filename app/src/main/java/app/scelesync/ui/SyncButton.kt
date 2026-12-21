@@ -53,6 +53,7 @@ internal fun SyncButton(
     onRefresh: () -> Unit,
     @StringRes refreshLabel: Int = R.string.refresh,
     marksCompletion: Boolean = true,
+    enabled: Boolean = true,
 ) {
     val highlighted = needsRetry && retryHintAt != null
     var showRetryCaption by remember(highlighted, retryHintAt) {
@@ -94,7 +95,7 @@ internal fun SyncButton(
     )
     Surface(
         onClick = onRefresh,
-        enabled = !syncing,
+        enabled = enabled && !syncing,
         shape = CircleShape,
         color = if (syncJustSucceeded) colors.surface else syncBackground,
     ) {

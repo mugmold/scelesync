@@ -155,7 +155,7 @@ internal class SceleViewModel(
         }
     }
 
-    fun refreshSubmission(target: SubmissionTarget, deadlineKey: String?, requestedAt: Instant?) {
+    fun refreshSubmission(target: SubmissionTarget, deadlineKey: String?) {
         val active = session ?: return
         if (!updates.snapshotLock.tryLock()) return
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -165,21 +165,31 @@ internal class SceleViewModel(
                 if (session !== active || current.courses.none { it.id == target.courseId && !it.isTeaching }) return@launch
                 val schedule = submissionSchedules.getOrPut(target) { RefreshSchedule() }
                 val lastCheck = current.submissions[target]?.checkedAt
-                    ?.takeIf { requestedAt == null || it >= requestedAt }
                 if (!schedule.isDue(lastCheck, Instant.now())) return@launch
                 mutableState.value = current.copy(checkingSubmission = true)
                 val response = try {
                     client.submission(active.token, active.account.id, target)
                 } catch (error: SceleException) {
                     schedule.record(false, error)
-                    if (error.failure == SceleFailure.SESSION_EXPIRED) clearSession(R.string.error_expired)
-                    if (error.failure != SceleFailure.ACCESS_DENIED) return@launch
+                    if (error.failure == SceleFailure.SESSION_EXPIRED) {
+                        if (session === active) clearSession(R.string.error_expired)
+                        return@launch
+                    }
+                    if (error.failure != SceleFailure.ACCESS_DENIED) {
+                        val latest = state.value as? SceleUiState.SignedIn ?: return@launch
+                        if (session === active) mutableState.value = latest.copy(submissionErrors = latest.submissionErrors + target)
+                        return@launch
+                    }
                     SubmissionCheck(SubmissionStatus.UNKNOWN, Instant.now())
                 }
                 schedule.record(true)
                 val check = response.retainVerifiedSubmission(current.submissions[target])
                 val latest = state.value as? SceleUiState.SignedIn ?: return@launch
-                val updated = latest.copy(submissions = latest.submissions + (target to check))
+                if (session !== active) return@launch
+                val updated = latest.copy(
+                    submissions = latest.submissions + (target to check),
+                    submissionErrors = latest.submissionErrors - target,
+                )
                 if (deadlineKey != null) {
                     val previousExtension = latest.submissions[target]?.extensionDue
                     val deadline = if (previousExtension == check.extensionDue) null
@@ -208,14 +218,48 @@ internal class SceleViewModel(
         if (!force && !schedule.isDue(lastSaved, Instant.now())) return
 
         val showProgress = force || lastSaved == null
-        val loading = current.copy(busy = showProgress, backgroundSync = !showProgress)
+        val loading = current.copy(
+            busy = showProgress, backgroundSync = !showProgress, detailRefresh = DetailRefresh.CourseContents(courseId),
+        )
         launchRefresh(loading) {
             val attempt = syncCourseOutline(active, loading, courseId) ?: return@launchRefresh
             if (session !== active) return@launchRefresh
-            val completed = attempt.state.copy(busy = false, backgroundSync = false)
+            val completed = attempt.state.copy(busy = false, backgroundSync = false, detailRefresh = null)
             val saved = saveUpdatedSnapshot(active, current, completed)
             if (session !== active) return@launchRefresh
             schedule.record(courseId !in saved.courseOutlineErrors, attempt.error)
+            mutableState.value = saved
+        }
+    }
+
+    fun refreshSearchIndex() {
+        applyBackgroundRun()
+        val active = session ?: return
+        val current = state.value as? SceleUiState.SignedIn ?: return
+        if (current.isSyncing) return
+
+        val now = Instant.now()
+        val due = current.courses.filter { course ->
+            val lastSaved = current.courseOutlines[course.id]?.syncedAt
+            outlineSchedules[course.id]?.isDue(lastSaved, now) ?: !lastSaved.isFresh(now)
+        }
+        if (due.isEmpty()) return
+        launchRefresh(current.copy(backgroundSync = true)) {
+            var refreshed = current.copy(backgroundSync = true)
+            val attempts = mutableMapOf<Long, SceleException?>()
+            for (course in due) {
+                if (session !== active) return@launchRefresh
+                val attempt = syncCourseOutline(active, refreshed, course.id) ?: return@launchRefresh
+                refreshed = attempt.state
+                attempts[course.id] = attempt.error
+                if (attempt.failure.stopsFurtherSync()) break
+            }
+            if (session !== active) return@launchRefresh
+            val saved = saveUpdatedSnapshot(active, current, refreshed.copy(backgroundSync = false))
+            if (session !== active) return@launchRefresh
+            attempts.forEach { (id, error) ->
+                outlineSchedules.getOrPut(id) { RefreshSchedule() }.record(id !in saved.courseOutlineErrors, error)
+            }
             mutableState.value = saved
         }
     }
@@ -233,11 +277,14 @@ internal class SceleViewModel(
         if (!force && !schedule.isDue(lastSaved.takeUnless { metadataMissing }, Instant.now())) return
 
         val showProgress = force || lastSaved == null
-        launchRefresh(current.copy(busy = showProgress, backgroundSync = !showProgress)) {
+        val loading = current.copy(
+            busy = showProgress, backgroundSync = !showProgress, detailRefresh = courseId?.let { DetailRefresh.GradeReport(it) },
+        )
+        launchRefresh(loading) {
             val labelsOnly = !force && metadataMissing && lastSaved.isFresh()
             val attempt = syncGrades(active, current, courseId, labelsOnly) ?: return@launchRefresh
             if (session !== active) return@launchRefresh
-            val saved = saveUpdatedSnapshot(active, current, attempt.state.copy(busy = false, backgroundSync = false))
+            val saved = saveUpdatedSnapshot(active, current, attempt.state.copy(busy = false, backgroundSync = false, detailRefresh = null))
             if (session !== active) return@launchRefresh
             val hasMetadata = saved.gradeReports[courseId]?.hasCategoryMetadata != false
             schedule.record(courseId !in saved.gradeErrors && hasMetadata, attempt.error)
@@ -425,6 +472,9 @@ internal class SceleViewModel(
             gradeOverview = snapshot.gradeOverview,
             gradeReports = snapshot.gradeReports,
             submissions = snapshot.submissions,
+            submissionErrors = current.submissionErrors.filterTo(HashSet()) {
+                it.courseId in studentIds && snapshot.submissions[it]?.checkedAt == current.submissions[it]?.checkedAt
+            },
             gradeErrors = current.gradeErrors.filterKeys { id ->
                 if (id == null) !overviewRefreshed else id in studentIds && id !in refreshedGrades
             },
@@ -609,6 +659,7 @@ internal class SceleViewModel(
                 gradeOverview = enrolled.gradeOverview,
                 gradeReports = enrolled.gradeReports,
                 submissions = enrolled.submissions,
+                submissionErrors = current.submissionErrors.filterTo(HashSet()) { it.courseId in studentIds },
                 gradeErrors = current.gradeErrors.filterKeys { it == null || it in studentIds },
                 courseOutlines = enrolled.courseOutlines,
                 courseOutlineErrors = current.courseOutlineErrors.filterKeys { it in enrolledIds },

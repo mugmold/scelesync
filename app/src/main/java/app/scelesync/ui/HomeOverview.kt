@@ -1,5 +1,7 @@
 package app.scelesync.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +39,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
 import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.Announcement
@@ -47,7 +52,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private const val ANNOUNCEMENT_PREVIEW_COUNT = 3
-private val PublishedDate = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.ENGLISH)
+private val OverviewDate = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.ENGLISH)
 
 @Composable
 internal fun HomeOverview(
@@ -60,14 +65,33 @@ internal fun HomeOverview(
     onOpenAnnouncement: (Long) -> Unit,
     onViewDeadlines: () -> Unit,
     onViewAnnouncements: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenAgenda: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val date = OverviewDate.format(currentTime.atZone(LocalTimeZone.current))
+    val next = remember(deadlinePreview, currentTime) { deadlinePreview.firstOrNull { it.dueAt >= currentTime } }
     LazyColumn(
         state = listState,
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        item(key = "overview", contentType = "heading") {
+            Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                ScreenHeading(date)
+                Surface(
+                    onClick = onOpenSearch, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.search_all_courses), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
         item(key = "deadlines", contentType = "heading") {
             OverviewHeading(
                 title = stringResource(R.string.recent_deadlines),
@@ -75,7 +99,28 @@ internal fun HomeOverview(
                 onViewAll = onViewDeadlines,
             )
         }
-        if (deadlinePreview.isEmpty() || state.error != null || state.partial) {
+        item(key = "next-deadline", contentType = "feature") {
+            if (next != null) {
+                FeaturePanel(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge).clickable { onOpenDeadline(next.key) }) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ActivityTypeTile(next.module, emphasized = true)
+                        Text(stringResource(R.string.next_deadline), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(next.title.sceleText(), style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(next.course.title.sceleText(), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(localDeadline(next.dueAt), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            } else if (state.syncedAt != null && !state.partial && state.error == null) {
+                FeaturePanel(Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.no_upcoming_deadlines), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onOpenAgenda) { Text(stringResource(R.string.open_agenda)) }
+                }
+            }
+        }
+        if (deadlinePreview.isEmpty() && state.syncedAt == null || state.error != null || state.partial) {
             item(key = "deadline-status", contentType = "status") {
                 FeedStatus(
                     state,
@@ -85,7 +130,7 @@ internal fun HomeOverview(
                 )
             }
         }
-        items(deadlinePreview, key = Deadline::key, contentType = { "deadline" }) {
+        items(deadlinePreview.filterNot { it.key == next?.key }, key = Deadline::key, contentType = { "deadline" }) {
             DeadlineRow(
                 it, selected = false, showCourse = true, onSelect = onOpenDeadline, currentTime = currentTime, compact = true,
                 passed = it.dueAt.isBefore(currentTime),
@@ -95,7 +140,6 @@ internal fun HomeOverview(
         }
         item(key = "announcements", contentType = "heading") {
             Column(Modifier.padding(top = 14.dp)) {
-                HorizontalDivider(Modifier.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 OverviewHeading(
                     title = stringResource(R.string.announcements),
                     onViewAll = onViewAnnouncements,
@@ -271,11 +315,15 @@ private fun AnnouncementRow(announcement: Announcement, onOpen: (Long) -> Unit, 
         onClick = { onOpen(announcement.id) },
         modifier = modifier.fillMaxWidth().revealContentChange(title to announcement.publishedAt),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.large,
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            PublicationDate(announcement.publishedAt)
+        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            ActivityTypeTile("forum")
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                PublicationDate(announcement.publishedAt)
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -284,7 +332,7 @@ private fun AnnouncementRow(announcement: Announcement, onOpen: (Long) -> Unit, 
 private fun PublicationDate(instant: Instant?) {
     if (instant != null) {
         Text(
-            PublishedDate.format(instant.atZone(LocalTimeZone.current)),
+            localDayLabel(instant),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )

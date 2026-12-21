@@ -33,6 +33,23 @@ internal data class Deadline(
     val opensAt: Instant? get() = assignment?.opensAt ?: event?.opensAt
 }
 
+internal class ScheduledCourseActivities(outline: CourseOutline) {
+    private val activities = outline.sections.flatMap(CourseSection::activities)
+    private val byModule = activities.associateBy(CourseActivity::id)
+    private val byInstance = activities.filter { it.instanceId > 0 }.associateBy { it.type to it.instanceId }
+    private val restricted = outline.restrictedModules + outline.sections.flatMap { section ->
+        section.activities.filter { section.restricted || it.restricted }
+            .map { RestrictedCourseModule(it.id, it.type, it.instanceId) }
+    }
+    private val restrictedIds = restricted.mapTo(HashSet(), RestrictedCourseModule::id)
+    private val restrictedInstances = restricted.filter { it.instanceId > 0 }.mapTo(HashSet()) { it.type to it.instanceId }
+
+    fun activity(module: String, instanceId: Long, moduleId: Long?) = byModule[moduleId] ?: byInstance[module to instanceId]
+
+    fun isRestricted(module: String, instanceId: Long, moduleId: Long?) =
+        moduleId in restrictedIds || (module to instanceId) in restrictedInstances
+}
+
 internal fun courseDeadlines(
     courses: List<Course>,
     assignments: List<Assignment>,
@@ -40,16 +57,10 @@ internal fun courseDeadlines(
     outlines: Map<Long, CourseOutline>,
 ): List<Deadline> {
     val byCourse = courses.takingCourses.associateBy(Course::id)
-    val activities = outlines.mapValues { (_, outline) ->
-        outline.sections.flatMap(CourseSection::activities).associateBy { it.type to it.instanceId }
-    }
-    val restrictedIds = outlines.mapValues { (_, outline) -> outline.restrictedModules.mapTo(HashSet(), RestrictedCourseModule::id) }
-    val restrictedInstances = outlines.mapValues { (_, outline) ->
-        outline.restrictedModules.filter { it.instanceId > 0 }.mapTo(HashSet()) { it.type to it.instanceId }
-    }
+    val activities = outlines.mapValues { (_, outline) -> ScheduledCourseActivities(outline) }
     val work = assignments.mapNotNull { assignment ->
         val course = byCourse[assignment.course.id] ?: return@mapNotNull null
-        if (assignment.moduleId in restrictedIds[course.id].orEmpty()) return@mapNotNull null
+        if (activities[course.id]?.isRestricted(assignment.kind.module, assignment.id, assignment.moduleId) == true) return@mapNotNull null
         val dueAt = assignment.dueAt ?: return@mapNotNull null
         Deadline(
             "activity-${assignment.moduleId}", assignment.title, course, assignment.kind.module,
@@ -59,11 +70,9 @@ internal fun courseDeadlines(
     val calendar = events.mapNotNull { event ->
         val course = byCourse[event.courseId] ?: return@mapNotNull null
         val dueAt = event.dueAt ?: return@mapNotNull null
-        val instance = event.module to event.instanceId
-        val activity = activities[course.id]?.get(instance)
-        if (activity?.restricted == true || event.moduleId in restrictedIds[course.id].orEmpty() ||
-            instance in restrictedInstances[course.id].orEmpty()
-        ) return@mapNotNull null
+        val courseActivities = activities[course.id]
+        if (courseActivities?.isRestricted(event.module, event.instanceId, event.moduleId) == true) return@mapNotNull null
+        val activity = courseActivities?.activity(event.module, event.instanceId, event.moduleId)
         Deadline(
             "calendar-${event.moduleId ?: 0}-${event.id}", activity?.title ?: event.title, course, event.module,
             dueAt, event.updatedAt, activity = activity, event = event,

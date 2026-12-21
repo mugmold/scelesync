@@ -71,10 +71,12 @@ internal fun CourseForumScreen(
     savedReading: SavedCourseReadingLoader,
     fetchReading: CourseReadingLoader,
     onBack: () -> Unit,
+    initialDiscussionId: Long? = null,
+    initialDiscussionSubject: String = "",
 ) {
     val request = remember(course.id, activity.id) { CourseReadRequest.Forum(course.id, activity.id) }
-    var discussionId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var discussionSubject by rememberSaveable { mutableStateOf("") }
+    var discussionId by rememberSaveable { mutableStateOf(initialDiscussionId) }
+    var discussionSubject by rememberSaveable { mutableStateOf(initialDiscussionSubject) }
     var showDescription by rememberSaveable { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(0) }
@@ -196,7 +198,7 @@ internal fun CourseForumScreen(
                     if (description.isNotBlank()) {
                         ForumDescriptionSummary(description, onOpen = { showDescription = true })
                     }
-                    ActivityScheduleDates(activity.dates)
+                    ActivityScheduleDates(activity.dates, rememberCurrentTime())
                     ReaderActions { BrowserButton(forumUrl, open) }
                     if (linkFailed) ReaderMessage(R.string.error_open_link)
                     ReadingAttachments(forum?.files.orEmpty(), open)

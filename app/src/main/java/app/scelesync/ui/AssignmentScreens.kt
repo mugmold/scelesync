@@ -2,12 +2,14 @@ package app.scelesync.ui
 
 import android.text.Html
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -19,8 +21,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -40,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -61,13 +66,7 @@ import app.scelesync.data.futureOpening
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
 import java.time.Instant
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
-private val DateLabel = DateTimeFormatter.ofPattern("EEE, MMM d, uuuu", Locale.ENGLISH)
-private val TimeLabel = DateTimeFormatter.ofPattern("HH:mm z", Locale.ENGLISH)
-private val SyncLabel = DateTimeFormatter.ofPattern("MMM d, HH:mm z", Locale.ENGLISH)
 
 @Composable
 internal fun DeadlineList(
@@ -157,26 +156,27 @@ internal fun SyncHeader(
     hasUnreadInbox: Boolean,
     syncedAt: Instant?,
     needsRetry: Boolean,
+    onOpenSearch: () -> Unit,
+    showSearchAction: Boolean,
+    currentTime: Instant,
 ) {
     var showAccount by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+        Modifier.fillMaxWidth().padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
-            if (syncedAt != null) {
-                Text(
-                    stringResource(R.string.synced_at, SyncLabel.format(syncedAt.atZone(LocalTimeZone.current))),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Box(Modifier.size(36.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+        }
+        Text(stringResource(R.string.app_name), Modifier.weight(1f).padding(start = 9.dp),
+            style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (showSearchAction) IconButton(onClick = onOpenSearch) {
+            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search_all_courses))
         }
         SyncButton(
-            syncing = state.isSyncing,
+            syncing = state.isSyncing && state.detailRefresh == null,
+            enabled = !state.isSyncing,
             marksCompletion = state.busy || state.backgroundSync || state.checkingUpdates || state.loadingMoreAnnouncements,
             needsRetry = needsRetry,
             retryHintAt = state.retryHintAt,
@@ -205,6 +205,12 @@ internal fun SyncHeader(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (syncedAt != null) {
+                    val label = if (syncedAt > currentTime.minusSeconds(60)) stringResource(R.string.dashboard_synced_just_now)
+                    else stringResource(R.string.dashboard_synced_at, localDeadline(syncedAt))
+                    Text(label, Modifier.widthIn(max = 240.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.settings)) },
@@ -277,7 +283,7 @@ internal fun DeadlineRow(
         onClick = { onSelect(deadline.key) },
         shape = MaterialTheme.shapes.medium,
         color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-        else MaterialTheme.colorScheme.surfaceContainer,
+        else MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier.fillMaxWidth().revealContentChange(listOf(title, course, deadline.dueAt, deadline.opensAt)),
     ) {
         Row(
@@ -285,12 +291,8 @@ internal fun DeadlineRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ActivityTypeIcon(
-                deadline.module,
-                tint = if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ActivityTypeTile(deadline.module, emphasized = selected)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     title,
                     style = MaterialTheme.typography.titleMedium,
@@ -311,8 +313,7 @@ internal fun DeadlineRow(
                     DeadlineDateLine(if (it > currentTime) R.string.schedule_opens else R.string.schedule_opened, it)
                 }
                 DeadlineDateLine(R.string.due, deadline.dueAt)
-                if (submission?.status == SubmissionStatus.SUBMITTED) SubmissionLabel(submission)
-                if (passed) DeadlinePassedLabel()
+                ActivityStatuses(submission?.takeIf { it.status == SubmissionStatus.SUBMITTED }, passed)
             }
         }
     }
@@ -331,10 +332,14 @@ private fun DeadlineDateLine(label: Int, time: Instant) {
 internal fun DeadlineDetail(
     deadline: Deadline, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit, submission: SubmissionCheck? = null,
     showOpeningHistory: Boolean = false,
+    submissionUnavailable: Boolean = false,
 ) {
     val assignment = deadline.assignment
     if (assignment != null) {
-        AssignmentDetail(assignment.copy(dueAt = deadline.dueAt), loadPreviewImage, onBack, submission, showOpeningHistory)
+        AssignmentDetail(
+            assignment.copy(dueAt = deadline.dueAt), loadPreviewImage, onBack, submission, showOpeningHistory,
+            submissionUnavailable = submissionUnavailable || submission?.verified == false,
+        )
         return
     }
 
@@ -358,7 +363,7 @@ internal fun DeadlineDetail(
     )
     CourseContentDetail(
         deadline.course, deadline.title, activity.description, loadPreviewImage, onBack, activity,
-        submission, showOpeningHistory, deadline.dueAt,
+        submission, showOpeningHistory, deadline.dueAt, submissionUnavailable || submission?.verified == false,
     )
 }
 
@@ -367,6 +372,7 @@ internal fun AssignmentDetail(
     assignment: Assignment, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit, submission: SubmissionCheck? = null,
     showOpeningHistory: Boolean = false,
     extensionDue: Instant? = submission?.extensionDue,
+    submissionUnavailable: Boolean = false,
 ) {
     val title = remember(assignment.title) { assignment.title.sceleText() }
     val course = remember(assignment.course) { assignment.course.title.sceleText() }
@@ -400,25 +406,24 @@ internal fun AssignmentDetail(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ActivityTypeIcon(assignment.kind.module, tint = MaterialTheme.colorScheme.primary)
-                Text(
-                    title,
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.headlineMedium,
-                )
-            }
             val now = rememberCurrentTime()
             val opening = if (showOpeningHistory) assignment.opensAt else assignment.opensAt.futureOpening(now)
-            opening?.let { DuePanel(it, if (it > now) R.string.schedule_opens else R.string.schedule_opened) }
             val due = listOfNotNull(assignment.dueAt, extensionDue).maxOrNull()
-            if (assignment.kind == TrackedActivityKind.Quiz) {
-                due?.let { DuePanel(it, R.string.quiz_closes) }
-            } else {
-                DuePanel(due, R.string.due)
+            FeaturePanel(Modifier.fillMaxWidth()) {
+                ActivityTypeTile(assignment.kind.module, emphasized = true)
+                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+                if (opening != null || due != null || submission != null || submissionUnavailable) {
+                    opening?.let { DeadlineDateLine(if (it > now) R.string.schedule_opens else R.string.schedule_opened, it) }
+                    due?.let {
+                        DeadlineDateLine(if (assignment.kind == TrackedActivityKind.Quiz) R.string.quiz_closes else R.string.due, it)
+                    }
+                    ActivityStatuses(submission, due?.let { it <= now } == true, submissionUnavailable)
+                }
             }
-            SubmissionLabel(submission)
-            if (showOpeningHistory && due?.let { it <= now } == true) DeadlinePassedLabel()
+            Button(onClick = { openInBrowser(assignment.webUrl) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.open_in_scele))
+            }
+            if (linkFailed) Text(stringResource(R.string.error_open_link), color = MaterialTheme.colorScheme.error)
             if (assignment.instructionsHtml.isNotBlank()) {
                 DetailSection(stringResource(R.string.instructions)) {
                     MoodlePreview(assignment.instructionsHtml, assignment.webUrl, loadPreviewImage, openInBrowser)
@@ -439,15 +444,6 @@ internal fun AssignmentDetail(
                         }
                     }
                 }
-            }
-            Button(
-                onClick = { openInBrowser(assignment.webUrl) },
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            ) {
-                Text(stringResource(R.string.open_in_scele))
-            }
-            if (linkFailed) {
-                Text(stringResource(R.string.error_open_link), color = MaterialTheme.colorScheme.error)
             }
         }
     }
@@ -480,43 +476,42 @@ internal fun SubmissionLabel(submission: SubmissionCheck?) {
         SubmissionStatus.IN_PROGRESS -> R.string.submission_in_progress
         else -> return
     }
-    Text(
-        stringResource(status),
-        style = MaterialTheme.typography.labelMedium,
-        color = if (submission.status == SubmissionStatus.SUBMITTED) MaterialTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    if (submission.status == SubmissionStatus.SUBMITTED) {
+        val colors = MaterialTheme.colorScheme
+        Row(Modifier.clip(MaterialTheme.shapes.small).background(colors.tertiaryContainer).padding(horizontal = 7.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Check, null, Modifier.size(13.dp), tint = colors.onTertiaryContainer)
+            Text(stringResource(status), style = MaterialTheme.typography.labelMedium, color = colors.onTertiaryContainer)
+        }
+    } else {
+        Text(stringResource(status), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
-private fun DuePanel(dueAt: Instant?, label: Int) {
+internal fun ActivityMetadata(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
-        Row(
-            Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.DateRange, contentDescription = null)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    stringResource(label),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Text(localDeadline(dueAt), style = MaterialTheme.typography.titleMedium)
-            }
-        }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
     }
 }
 
 @Composable
-internal fun localDeadline(instant: Instant?): String {
-    val deadline: ZonedDateTime = instant?.atZone(LocalTimeZone.current) ?: return stringResource(R.string.no_due)
-    return stringResource(R.string.due_at, DateLabel.format(deadline), TimeLabel.format(deadline))
+internal fun ActivityStatuses(submission: SubmissionCheck?, passed: Boolean, unavailable: Boolean = false) {
+    if (submission == null && !passed && !unavailable) return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        SubmissionLabel(submission)
+        if (passed) DeadlinePassedLabel()
+        if (unavailable && (submission == null || submission.status == SubmissionStatus.UNKNOWN)) {
+            Text(stringResource(R.string.submission_unavailable), style = MaterialTheme.typography.labelSmall)
+        }
+    }
 }
 
 @Composable

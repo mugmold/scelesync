@@ -1,6 +1,8 @@
 package app.scelesync.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -9,24 +11,29 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -39,23 +46,29 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.scelesync.R
+import app.scelesync.DetailRefresh
 import app.scelesync.SceleUiState
 import app.scelesync.data.AssignmentFilters
 import app.scelesync.data.Course
 import app.scelesync.data.SubmissionStatus
-import app.scelesync.data.CourseActivityDate
+import app.scelesync.data.CACHE_LIFETIME_SECONDS
+import app.scelesync.data.forActivityDetail
 import app.scelesync.data.DateRange
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.SubmissionTarget
@@ -64,7 +77,6 @@ import app.scelesync.data.futureOpening
 import app.scelesync.data.filterAndSort
 import app.scelesync.data.recentDeadlineRows
 import app.scelesync.data.submissionTarget
-import app.scelesync.data.verifiedSince
 import app.scelesync.data.withoutSubmitted
 import app.scelesync.data.withSubmissionExtension
 import app.scelesync.updates.InboxEntry
@@ -89,6 +101,7 @@ internal fun SignedInScreen(
     onRefresh: (Boolean) -> Unit,
     onRefreshGrades: (Long?, Boolean) -> Unit,
     onRefreshCourseOutline: (Long, Boolean) -> Unit,
+    onRefreshSearchIndex: () -> Unit,
     onLoadMoreAnnouncements: () -> Unit,
     loadPreviewImage: PreviewImageLoader,
     savedCourseReading: SavedCourseReadingLoader,
@@ -100,7 +113,9 @@ internal fun SignedInScreen(
     inbox: List<InboxEntry>,
     onReadInbox: () -> Unit,
     onMarkInboxEntryRead: (String) -> Unit,
-    onRefreshSubmission: (SubmissionTarget, String?, Instant?) -> Unit,
+    onRefreshSubmission: (SubmissionTarget, String?) -> Unit,
+    mutedCourseIds: Set<Long>,
+    onMuteCourse: (Long, Boolean) -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(DashboardTab.HOME) }
     var courseId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -109,6 +124,14 @@ internal fun SignedInScreen(
     var announcementId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAnnouncements by rememberSaveable { mutableStateOf(false) }
     var showInbox by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var viewingSearchResult by rememberSaveable { mutableStateOf(false) }
+    var searchResultActivityId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showAgenda by rememberSaveable { mutableStateOf(false) }
+    var viewingAgendaCourse by rememberSaveable { mutableStateOf(false) }
+    var agendaActivityId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val agendaState = rememberSaveableStateHolder()
     var deadlinesFilters by rememberSaveable(stateSaver = AssignmentFiltersSaver) {
         mutableStateOf(AssignmentFilters())
     }
@@ -117,6 +140,8 @@ internal fun SignedInScreen(
     }
     var showingCourseDeadlines by rememberSaveable { mutableStateOf(false) }
     var courseActivityId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var courseDiscussionId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var courseDiscussionSubject by rememberSaveable { mutableStateOf("") }
     var courseSectionId by rememberSaveable { mutableStateOf<Long?>(null) }
     var excludedActivityTypes by rememberSaveable(stateSaver = ActivityTypeFilterSaver) {
         mutableStateOf(emptyList())
@@ -129,8 +154,14 @@ internal fun SignedInScreen(
         announcementId = null
         showAnnouncements = false
         showInbox = false
+        showSearch = false
+        viewingSearchResult = false
+        showAgenda = false
+        viewingAgendaCourse = false
         courseId = null
         courseActivityId = null
+        courseDiscussionId = null
+        courseDiscussionSubject = ""
         courseSectionId = null
     }
     LaunchedEffect(updateDestination) {
@@ -139,9 +170,27 @@ internal fun SignedInScreen(
         onUpdateOpened()
     }
     LaunchedEffect(showInbox) { if (showInbox) onReadInbox() }
+    ForegroundRefresh(showSearch, enabled = showSearch) {
+        onRefresh(false)
+        onRefreshSearchIndex()
+    }
+
+    fun openCourse(id: Long, activityId: Long? = null) {
+        tab = DashboardTab.COURSES
+        courseId = id
+        courseActivityId = activityId
+        courseDiscussionId = null
+        courseDiscussionSubject = ""
+        courseSectionId = null
+        deadlineKey = null
+        showingCourseDeadlines = false
+        excludedActivityTypes = emptyList()
+        courseDeadlinesFilters = AssignmentFilters()
+        viewingAgendaCourse = false
+    }
 
     val deadlinesList = rememberLazyListState()
-    val coursesList = rememberLazyListState()
+    val coursesList = rememberLazyGridState()
     val homeList = rememberLazyListState()
     val announcementsList = rememberLazyListState()
     val courseWorkList = key(courseId) { rememberLazyListState() }
@@ -163,41 +212,44 @@ internal fun SignedInScreen(
     val viewingGrades = tab == DashboardTab.GRADES
     val opensLabel = stringResource(R.string.schedule_opens)
     val dueLabel = stringResource(R.string.due)
-    val activity = remember(outline, courseActivityId, course, state.calendarSchedules, opensLabel, dueLabel) {
-        val selected = outline?.sections?.asSequence()?.flatMap { it.activities.asSequence() }
-            ?.firstOrNull { it.id == courseActivityId && !it.restricted }
-        selected?.let { module ->
-            val schedules = state.calendarSchedules.filter { event ->
-                event.courseId == course?.id && event.module == module.type &&
-                    (event.moduleId == module.id || event.instanceId == module.instanceId && module.instanceId > 0)
-            }
-            val dates = schedules.flatMap { schedule ->
-                listOfNotNull(
-                    schedule.opensAt?.let { CourseActivityDate(opensLabel, it) },
-                    schedule.dueAt?.let { CourseActivityDate(dueLabel, it) },
-                )
-            }
-            module.copy(dates = (module.dates + dates).distinctBy(CourseActivityDate::time))
+    val courseActivities = remember(outline) { outline?.sections.orEmpty().flatMap { it.activities }.associateBy { it.id } }
+    val courseAssignments = remember(state.assignments, course?.id) {
+        state.assignments.filter { it.course.id == course?.id }.associateBy { it.moduleId }
+    }
+    val courseEvents = remember(state.calendarSchedules, course?.id) {
+        state.calendarSchedules.filter { it.courseId == course?.id }
+    }
+    val activitySchedules = remember(courseActivities, courseAssignments, courseEvents, state.submissions, course?.id, opensLabel, dueLabel) {
+        if (course == null) emptyMap() else courseActivities.mapValues { (_, module) ->
+            module.schedule(
+                courseAssignments[module.id], courseEvents, state.submissions[module.submissionTarget(course.id)],
+                opensLabel, dueLabel,
+            )
         }
+    }
+    val activity = courseActivityId?.let(courseActivities::get)?.takeUnless { it.restricted }?.let { selected ->
+        selected.copy(dates = activitySchedules[selected.id]?.dates.orEmpty())
     }
     val section = remember(outline, courseSectionId) {
         outline?.sections?.firstOrNull { it.id == courseSectionId && !it.restricted }
     }
-    val submissionTarget = picked?.submissionTarget ?: course?.let { activity?.submissionTarget(it.id) }
-    var requestedStatusAt by remember(submissionTarget) { mutableStateOf(Instant.now()) }
+    val submissionTarget = if (course?.isTeaching == true) null else
+        picked?.submissionTarget ?: course?.let { activity?.submissionTarget(it.id) }
+    val statusFreshAfter = remember(submissionTarget) { Instant.now().minusSeconds(CACHE_LIFETIME_SECONDS) }
     val cachedSubmission = submissionTarget?.let(state.submissions::get)
-    val activeSubmission = cachedSubmission.verifiedSince(requestedStatusAt)
+    val submissionFailed = submissionTarget in state.submissionErrors
+    val activeSubmission = cachedSubmission.forActivityDetail(statusFreshAfter, submissionFailed)
+    val waitingForSubmission = submissionTarget != null && activeSubmission == null && !submissionFailed
     ForegroundRefresh(
         submissionTarget,
-        enabled = submissionTarget != null && !showInbox && course?.isTeaching != true,
-        onResumed = { requestedStatusAt = Instant.now() },
+        enabled = submissionTarget != null && !showInbox && !showSearch && course?.isTeaching != true,
     ) {
         if (submissionTarget != null) {
             val associated = picked ?: deadlines.firstOrNull { it.submissionTarget == submissionTarget }
-            onRefreshSubmission(submissionTarget, associated?.key, requestedStatusAt)
+            onRefreshSubmission(submissionTarget, associated?.key)
         }
     }
-    ForegroundRefresh(listOf(tab, course?.id, gradeCourse?.id, courseMode, courseActivityId), enabled = !showInbox) {
+    ForegroundRefresh(listOf(tab, course?.id, gradeCourse?.id, courseMode, courseActivityId), enabled = !showInbox && !showSearch) {
         when {
             viewingGrades -> onRefreshGrades(gradeCourse?.id, false)
             course != null -> {
@@ -215,7 +267,22 @@ internal fun SignedInScreen(
 
     val onBack: () -> Unit = {
         when {
+            showSearch -> showSearch = false
             showInbox -> showInbox = false
+            viewingSearchResult && courseActivityId == searchResultActivityId && courseSectionId == null -> {
+                viewingSearchResult = false
+                courseId = null
+                courseActivityId = null
+                courseSectionId = null
+                announcementId = null
+                showSearch = true
+            }
+            viewingAgendaCourse && courseActivityId == agendaActivityId && courseSectionId == null && deadlineKey == null -> {
+                viewingAgendaCourse = false
+                courseId = null
+                courseActivityId = null
+                tab = DashboardTab.DEADLINES
+            }
             announcement != null -> announcementId = null
             activity != null -> courseActivityId = null
             section != null -> courseSectionId = null
@@ -226,12 +293,12 @@ internal fun SignedInScreen(
             else -> tab = DashboardTab.HOME
         }
     }
-    val now = rememberCurrentTime()
+    val now = LocalDisplayNow.current
     val hasUnreadInbox = remember(inbox, now) { inbox.withinInboxRetention(now).any(InboxEntry::unread) }
     val zone = LocalTimeZone.current
     val recentDeadlines = remember(visibleDeadlines, now, zone) { visibleDeadlines.filterAndSort(AssignmentFilters(), now, zone) }
     val homePreview = remember(recentDeadlines, now) { recentDeadlines.recentDeadlineRows(now) }
-    val showingDeadlineList = tab == DashboardTab.DEADLINES || course != null && !browsingContents
+    val showingDeadlineList = tab == DashboardTab.DEADLINES && !showAgenda || course != null && !browsingContents
     val screeningFilters = when {
         !showingDeadlineList -> AssignmentFilters()
         course != null -> courseDeadlinesFilters
@@ -243,10 +310,22 @@ internal fun SignedInScreen(
     }
     ForegroundRefresh(
         listOf(tab, course?.id, screeningFilters),
-        enabled = (tab == DashboardTab.HOME || showingDeadlineList) &&
-            !showInbox && !showAnnouncements && announcement == null && picked == null,
+        enabled = (tab == DashboardTab.HOME || showingDeadlineList || browsingContents && course?.isTeaching == false) &&
+            (!browsingContents || !state.isSyncing) &&
+            !showInbox && !showSearch && !showAnnouncements && announcement == null && picked == null && activity == null && section == null,
     ) {
         val checkBefore = Instant.now().minus(Duration.ofMinutes(30))
+        if (browsingContents) {
+            val courseStatusCutoff = Instant.now().minusSeconds(CACHE_LIFETIME_SECONDS)
+            for (item in courseContentsList.layoutInfo.visibleItemsInfo) {
+                val moduleId = (item.key as? String)?.removePrefix("activity-")?.toLongOrNull() ?: continue
+                val module = courseActivities[moduleId]?.takeUnless { it.restricted } ?: continue
+                val target = module.submissionTarget(course.id) ?: continue
+                if (state.submissions[target]?.checkedAt?.let { it > courseStatusCutoff } == true) continue
+                onRefreshSubmission(target, deadlines.firstOrNull { it.submissionTarget == target }?.key)
+            }
+            return@ForegroundRefresh
+        }
         val visibleKeys = (if (course == null) deadlinesList else courseWorkList).layoutInfo.visibleItemsInfo
             .mapTo(HashSet()) { it.key }
         val onScreen = if (tab == DashboardTab.HOME) homePreview else rawListing.filter { it.key in visibleKeys }
@@ -257,16 +336,49 @@ internal fun SignedInScreen(
         for (deadline in onScreen.asSequence() + hidden) {
             val target = deadline.submissionTarget ?: continue
             val last = state.submissions[target]?.checkedAt
-            if (last == null || last <= checkBefore) onRefreshSubmission(target, deadline.key, null)
+            if (last == null || last <= checkBefore) onRefreshSubmission(target, deadline.key)
         }
     }
     BackHandler(
-        enabled = showInbox || picked != null || course != null || announcement != null || showAnnouncements || tab != DashboardTab.HOME,
+        enabled = showSearch || viewingSearchResult || showInbox || picked != null || course != null || announcement != null || showAnnouncements || tab != DashboardTab.HOME,
         onBack = onBack,
     )
 
     BoxWithConstraints(Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
         val expanded = maxWidth >= 840.dp
+        if (showSearch) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+                    GlobalSearchScreen(state, searchQuery, { searchQuery = it }, savedCourseReading, onBack) { destination ->
+                        showSearch = false
+                        viewingSearchResult = true
+                        searchResultActivityId = null
+                        showAnnouncements = false
+                        announcementId = null
+                        when (destination) {
+                            is SearchDestination.Course -> {
+                                searchResultActivityId = destination.activityId
+                                openCourse(destination.courseId, destination.activityId)
+                            }
+                            is SearchDestination.Thread -> {
+                                searchResultActivityId = destination.activityId
+                                openCourse(destination.courseId, destination.activityId)
+                                courseDiscussionId = destination.discussionId
+                                courseDiscussionSubject = destination.subject
+                            }
+                            is SearchDestination.Announcement -> {
+                                tab = DashboardTab.HOME
+                                deadlineKey = null
+                                courseActivityId = null
+                                courseSectionId = null
+                                announcementId = destination.announcementId
+                            }
+                        }
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
         if (showInbox) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
@@ -276,27 +388,33 @@ internal fun SignedInScreen(
             return@BoxWithConstraints
         }
         if (announcement != null || activity != null || section != null ||
-            picked != null && (!expanded || tab == DashboardTab.HOME || browsingContents)
+            picked != null && (!expanded || tab == DashboardTab.HOME || browsingContents || showAgenda)
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                    if (announcement != null) {
+                    if (waitingForSubmission && (activity != null || picked != null)) {
+                        ActivityDetailLoading(activity?.title ?: picked?.title.orEmpty(), onBack)
+                    } else if (announcement != null) {
                         key(announcement.id) { AnnouncementDetail(announcement, loadPreviewImage, onBack) }
                     } else if (course != null && activity != null) {
                         key("activity", activity.id) {
                             when (activity.type) {
                                 "forum" -> CourseForumScreen(
                                     course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
+                                    initialDiscussionId = courseDiscussionId,
+                                    initialDiscussionSubject = courseDiscussionSubject,
                                 )
                                 "page" -> CoursePageScreen(
                                     course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
                                 )
                                 "assign", "quiz" -> {
-                                    val details = state.assignments.firstOrNull { it.moduleId == activity.id }
+                                    val details = courseAssignments[activity.id]
                                     if (details == null) {
                                         CourseContentDetail(
                                             course, activity.title, activity.description, loadPreviewImage, onBack, activity,
                                             activeSubmission, showOpeningHistory = true,
+                                            deadlineDue = activitySchedules[activity.id]?.dueAt,
+                                            submissionUnavailable = submissionFailed || activeSubmission?.verified == false,
                                         )
                                     } else {
                                         val preview = if (details.opensAt.futureOpening(now) != null) details else details.copy(
@@ -310,12 +428,15 @@ internal fun SignedInScreen(
                                             activeSubmission,
                                             showOpeningHistory = true,
                                             extensionDue = cachedSubmission?.extensionDue,
+                                            submissionUnavailable = submissionFailed || activeSubmission?.verified == false,
                                         )
                                     }
                                 }
                                 else -> CourseContentDetail(
                                     course, activity.title, activity.description, loadPreviewImage, onBack, activity,
                                     activeSubmission, showOpeningHistory = true,
+                                    deadlineDue = activitySchedules[activity.id]?.dueAt,
+                                    submissionUnavailable = submissionFailed || activeSubmission?.verified == false,
                                 )
                             }
                         }
@@ -324,7 +445,9 @@ internal fun SignedInScreen(
                             CourseContentDetail(course, section.title, section.summary, loadPreviewImage, onBack)
                         }
                     } else if (picked != null) {
-                        key(picked.key) { DeadlineDetail(picked, loadPreviewImage, onBack, activeSubmission, course != null) }
+                        key(picked.key) {
+                            DeadlineDetail(picked, loadPreviewImage, onBack, activeSubmission, course != null, submissionFailed)
+                        }
                     }
                 }
             }
@@ -335,33 +458,21 @@ internal fun SignedInScreen(
             val browsingAnnouncements = tab == DashboardTab.HOME && showAnnouncements
             val workNeedsRetry = state.error != null || state.partial
             val newsNeedsRetry = state.announcementsError != null || state.news.firstPagePartial
-            SyncHeader(
-                state,
-                onRefresh = when {
-                    browsingContents -> { { onRefreshCourseOutline(course.id, true) } }
-                    viewingGrades && gradeCourse != null -> { { onRefreshGrades(gradeCourse.id, true) } }
-                    else -> { { onRefresh(true) } }
-                },
-                onSignOut = onSignOut,
-                onOpenSettings = onOpenSettings,
-                onOpenInbox = { showInbox = true },
-                hasUnreadInbox = hasUnreadInbox,
-                syncedAt = when {
-                    browsingContents -> outline?.syncedAt.takeUnless { courseError == R.string.error_cache }
-                    viewingGrades -> {
-                        val stamp = if (gradeCourse != null) state.gradeReports[gradeCourse.id]?.syncedAt
-                        else state.gradeOverview?.syncedAt
-                        stamp.takeUnless { state.gradeErrors[gradeCourse?.id] == R.string.error_cache }
-                    }
-                    else -> state.dashboardSyncedAt
-                },
-                needsRetry = when {
-                    browsingContents -> courseError != null
-                    viewingGrades && gradeCourse != null -> state.gradeErrors.containsKey(gradeCourse.id)
-                    else -> workNeedsRetry || newsNeedsRetry || state.courseOutlineErrors.isNotEmpty() || null in state.gradeErrors
-                },
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (course == null && (!viewingGrades || gradeCourse == null)) {
+                SyncHeader(
+                    state,
+                    onRefresh = { onRefresh(true) },
+                    onSignOut = onSignOut,
+                    onOpenSettings = onOpenSettings,
+                    onOpenInbox = { showInbox = true },
+                    onOpenSearch = { showSearch = true },
+                    showSearchAction = tab != DashboardTab.HOME || browsingAnnouncements,
+                    currentTime = now,
+                    hasUnreadInbox = hasUnreadInbox,
+                    syncedAt = state.dashboardSyncedAt,
+                    needsRetry = workNeedsRetry || newsNeedsRetry || state.courseOutlineErrors.isNotEmpty() || null in state.gradeErrors,
+                )
+            }
             if (tab == DashboardTab.HOME) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     val contentWidth = Modifier.widthIn(max = 760.dp).fillMaxSize()
@@ -385,9 +496,12 @@ internal fun SignedInScreen(
                             onOpenAnnouncement = { announcementId = it },
                             onViewDeadlines = {
                                 deadlinesFilters = AssignmentFilters()
+                                showAgenda = false
                                 tab = DashboardTab.DEADLINES
                             },
                             onViewAnnouncements = { showAnnouncements = true },
+                            onOpenSearch = { showSearch = true },
+                            onOpenAgenda = { showAgenda = true; tab = DashboardTab.DEADLINES },
                             modifier = contentWidth,
                         )
                     }
@@ -397,20 +511,23 @@ internal fun SignedInScreen(
                     GradesScreen(
                         state, gradeCourse, { gradeCourseId = it }, onBack,
                         Modifier.widthIn(max = 760.dp),
+                        refreshAction = if (gradeCourse == null) null else {
+                            {
+                                SyncButton(
+                                    syncing = state.detailRefresh == DetailRefresh.GradeReport(gradeCourse.id),
+                                    needsRetry = gradeCourse.id in state.gradeErrors,
+                                    retryHintAt = state.retryHintAt,
+                                    onRefresh = { onRefreshGrades(gradeCourse.id, true) },
+                                    refreshLabel = R.string.refresh_grade_report,
+                                    enabled = !state.isSyncing,
+                                )
+                            }
+                        },
                     )
                 }
             } else if (tab == DashboardTab.COURSES && course == null) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    EnrolledCourses(state, coursesList) {
-                        courseId = it
-                        deadlineKey = null
-
-                        showingCourseDeadlines = false
-                        courseActivityId = null
-                        courseSectionId = null
-                        excludedActivityTypes = emptyList()
-                        courseDeadlinesFilters = AssignmentFilters()
-                    }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    EnrolledCourses(state, coursesList) { openCourse(it) }
                 }
             } else if (browsingContents) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -423,10 +540,42 @@ internal fun SignedInScreen(
                         onBack = onBack,
                         onModeChange = { showingCourseDeadlines = it == CourseMode.DEADLINES },
                         listState = courseContentsList,
-                        onOpenActivity = { courseActivityId = it },
+                        onOpenActivity = {
+                            courseDiscussionId = null
+                            courseDiscussionSubject = ""
+                            courseActivityId = it
+                        },
                         onOpenSection = { courseSectionId = it },
+                        activitySchedules = activitySchedules,
+                        submissions = state.submissions,
+                        submissionErrors = state.submissionErrors,
+                        currentTime = now,
+                        muted = course.id in mutedCourseIds,
+                        onMute = { onMuteCourse(course.id, it) },
+                        refreshAction = {
+                            SyncButton(
+                                syncing = state.detailRefresh == DetailRefresh.CourseContents(course.id),
+                                needsRetry = courseError != null,
+                                retryHintAt = state.retryHintAt,
+                                onRefresh = { onRefreshCourseOutline(course.id, true) },
+                                refreshLabel = R.string.refresh_course_contents,
+                                enabled = !state.isSyncing,
+                            )
+                        },
                         modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
                     )
+                }
+            } else if (tab == DashboardTab.DEADLINES && showAgenda) {
+                Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ScreenHeading(stringResource(R.string.deadlines), Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
+                    DeadlineViewOptions(agenda = true) { showAgenda = it }
+                    agendaState.SaveableStateProvider("week") {
+                        WeeklyAgendaScreen(state, visibleDeadlines, now, zone, { deadlineKey = it }) { id, moduleId ->
+                            openCourse(id, moduleId)
+                            viewingAgendaCourse = true
+                            agendaActivityId = moduleId
+                        }
+                    }
                 }
             } else {
                 val filters = if (course == null) deadlinesFilters else courseDeadlinesFilters
@@ -463,6 +612,9 @@ internal fun SignedInScreen(
                                 if (course == null) deadlinesFilters = update else courseDeadlinesFilters = update
                                 deadlineKey = null
                             },
+                            viewPicker = if (course == null) {
+                                { DeadlineViewOptions(agenda = false) { showAgenda = it; deadlineKey = null } }
+                            } else null,
                         )
                     }
                 }
@@ -478,7 +630,10 @@ internal fun SignedInScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             } else {
-                                key(picked.key) { DeadlineDetail(picked, loadPreviewImage, onBack, activeSubmission, course != null) }
+                                key(picked.key) {
+                                    if (waitingForSubmission) ActivityDetailLoading(picked.title, onBack)
+                                    else DeadlineDetail(picked, loadPreviewImage, onBack, activeSubmission, course != null, submissionFailed)
+                                }
                             }
                         }
                     }
@@ -486,23 +641,46 @@ internal fun SignedInScreen(
                     Box(Modifier.weight(1f).fillMaxWidth()) { browsing() }
                 }
             }
-            NavigationBar(windowInsets = androidx.compose.foundation.layout.WindowInsets(0)) {
-                DashboardTab.entries.forEach { option ->
-                    NavigationBarItem(
-                        selected = tab == option,
-                        onClick = {
-                            if (tab != option || showAnnouncements) {
-                                tab = option
-                                showAnnouncements = false
-                                announcementId = null
-                                deadlineKey = null
-                                courseActivityId = null
-                                courseSectionId = null
-                            }
-                        },
-                        icon = { Icon(option.icon, contentDescription = null) },
-                        label = { Text(stringResource(option.label)) },
-                    )
+            DashboardDock(tab) { option ->
+                if (tab != option || showAnnouncements) {
+                    tab = option
+                    showAnnouncements = false
+                    announcementId = null
+                    viewingSearchResult = false
+                    viewingAgendaCourse = false
+                    deadlineKey = null
+                    courseActivityId = null
+                    courseSectionId = null
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardDock(current: DashboardTab, onSelect: (DashboardTab) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainerLow,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+        ) {
+            Row(Modifier.selectableGroup().padding(5.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (option in DashboardTab.entries) {
+                    val selected = option == current
+                    val color = if (selected) colors.onPrimary else colors.onSurfaceVariant
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 52.dp).clip(MaterialTheme.shapes.large)
+                            .background(if (selected) colors.primary else Color.Transparent)
+                            .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(option) })
+                            .padding(horizontal = 2.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    ) {
+                        Icon(option.icon, contentDescription = null, tint = color)
+                        Text(stringResource(option.label), color = color, style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }
@@ -526,25 +704,23 @@ internal fun rememberCurrentTime(): Instant {
 @Composable
 private fun EnrolledCourses(
     state: SceleUiState.SignedIn,
-    listState: LazyListState,
+    listState: LazyGridState,
     onOpen: (Long) -> Unit,
 ) {
     val (teaching, taking) = remember(state.courses) { state.courses.partition(Course::isTeaching) }
-    LazyColumn(
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(164.dp),
         state = listState,
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.widthIn(max = 940.dp).fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
     ) {
-        item(key = "courses", contentType = "header") {
-            Text(
-                stringResource(R.string.my_courses),
-                Modifier.padding(bottom = 10.dp).semantics { heading() },
-                style = MaterialTheme.typography.headlineLarge,
-            )
+        item(key = "courses", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+            ScreenHeading(stringResource(R.string.my_courses), Modifier.padding(bottom = 8.dp))
         }
         if (state.courses.isEmpty() || state.error != null) {
-            item(key = "status", contentType = "status") {
+            item(key = "status", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                 FeedStatus(
                     state,
                     emptyLabel = R.string.no_courses.takeIf { state.courses.isEmpty() },
@@ -554,7 +730,7 @@ private fun EnrolledCourses(
         }
         for ((label, courses) in listOf(R.string.courses_taking to taking, R.string.courses_teaching to teaching)) {
             if (courses.isEmpty()) continue
-            item(key = label, contentType = "course-heading") {
+            item(key = label, span = { GridItemSpan(maxLineSpan) }, contentType = "course-heading") {
                 Text(
                     stringResource(label),
                     Modifier.padding(top = 10.dp, bottom = 4.dp).semantics { heading() },
@@ -566,14 +742,18 @@ private fun EnrolledCourses(
                 val code = remember(course.code) { course.code.sceleText() }
                 Surface(
                     onClick = { onOpen(course.id) },
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.animateItem().fillMaxWidth().revealContentChange(title to code),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.animateItem().fillMaxWidth().heightIn(min = 142.dp).revealContentChange(title to code),
                 ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(title.ifBlank { stringResource(R.string.unnamed_course) }, style = MaterialTheme.typography.titleMedium)
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActivityTypeTile(if (course.isTeaching) "page" else "course", emphasized = !course.isTeaching)
+                        Text(title.ifBlank { stringResource(R.string.unnamed_course) }, style = MaterialTheme.typography.titleMedium,
+                            maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         if (code.isNotBlank() && code != title) {
-                            Text(code, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(code, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -585,11 +765,7 @@ private fun EnrolledCourses(
 @Composable
 internal fun CourseHeading(course: Course?, onBack: () -> Unit, backLabel: Int = R.string.back_to_courses) {
     if (course == null) {
-        Text(
-            stringResource(R.string.deadlines),
-            Modifier.semantics { heading() },
-            style = MaterialTheme.typography.headlineLarge,
-        )
+        ScreenHeading(stringResource(R.string.deadlines))
     } else {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {

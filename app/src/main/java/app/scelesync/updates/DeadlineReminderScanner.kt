@@ -36,7 +36,7 @@ internal class DeadlineReminderScanner(
         token: String,
         accountId: Long,
         batch: ReminderBatch,
-        activeWindows: () -> Set<ReminderWindow>?,
+        activeWindows: (String) -> Set<ReminderWindow>?,
         deliver: suspend (SceleUpdate.DeadlineReminder) -> Unit,
     ): ReminderScan {
         val statuses = batch.cached.toMutableMap()
@@ -46,12 +46,11 @@ internal class DeadlineReminderScanner(
         var requests = 0
         var moreDue = false
         for (original in desired) {
-            val selectedWindows = activeWindows() ?: break
+            val windows = activeWindows(original.module) ?: break
             val now = clock()
             val target = original.submissionTarget
             val old = statuses[target]
             val deadline = original.withSubmissionExtension(old)
-            val windows = reminderWindowsFor(deadline.module, selectedWindows)
             val lastDelivery = batch.previous[deadline.key]
             val delivery = deadline.reminderDelivery(now, windows, lastDelivery).takeIf { deadline.key !in batch.changedKeys }
             if (lastDelivery?.dueAt?.let { it != deadline.dueAt || it <= now } == true) dismissReminder(deadline.key)
@@ -109,5 +108,5 @@ internal val Deadline.supportsReminder
     get() = module == "forum" || module == "questionnaire" || submissionTarget != null
 
 private fun Deadline.reminderUpdate(delivery: ReminderDelivery, confirmedPending: Boolean) = SceleUpdate.DeadlineReminder(
-    delivery, title.notificationText(), course.title.notificationText(), module, confirmedPending,
+    delivery, title.notificationText(), course.title.notificationText(), module, confirmedPending, course.id,
 )

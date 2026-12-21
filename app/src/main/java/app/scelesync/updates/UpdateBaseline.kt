@@ -15,6 +15,7 @@ import org.jsoup.Jsoup
 
 internal sealed interface SceleUpdate {
     val title: String
+    val courseId: Long
 
     data class DeadlineChanged(
         val key: String,
@@ -26,13 +27,14 @@ internal sealed interface SceleUpdate {
         val openingChange: OpeningChange? = null,
         val titleChanged: Boolean = false,
         val isNew: Boolean = false,
+        override val courseId: Long,
     ) : SceleUpdate {
         val announcedOpening: Instant?
             get() = if (isNew || openingChange == OpeningChange.NO_LONGER_OPEN) futureOpening else null
     }
 
     data class GradeChanged(
-        val courseId: Long,
+        override val courseId: Long,
         val itemId: Long,
         override val title: String,
         val score: String?,
@@ -47,6 +49,7 @@ internal sealed interface SceleUpdate {
         val courseTitle: String,
         val module: String,
         val confirmedPending: Boolean,
+        override val courseId: Long,
     ) : SceleUpdate
 }
 
@@ -160,6 +163,7 @@ internal data class UpdateBaseline(
             openingChange = openingChange,
             titleChanged = titleChanged,
             isNew = previous == null,
+            courseId = entry.course.id,
         )
     }
 

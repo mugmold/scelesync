@@ -14,6 +14,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeadlineReminderTest {
+    @Test
+    fun appliesTheConfiguredDiscussionWindowsWithoutChangingAssignmentWindows() {
+        val standard = setOf(ReminderWindow.MINUTES_10)
+        val discussion = setOf(ReminderWindow.DAYS_3)
+
+        assertEquals(discussion, reminderWindowsFor("forum", standard, discussion))
+        assertEquals(discussion, reminderWindowsFor("questionnaire", standard, discussion))
+        assertEquals(standard, reminderWindowsFor("assign", standard, discussion))
+        assertTrue(reminderWindowsFor("forum", standard, emptySet()).isEmpty())
+    }
+
     private val due = Instant.parse("2026-12-24T08:00:00Z")
     private val deadline = Deadline("activity-3", "Lab", Course(12, "Networks", "NET"), "assign", due, null)
 

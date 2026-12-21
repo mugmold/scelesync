@@ -3,6 +3,7 @@ package app.scelesync.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,6 +48,7 @@ internal fun GradesScreen(
     onOpenCourse: (Long) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    refreshAction: (@Composable () -> Unit)? = null,
 ) {
     val report = course?.let { state.gradeReports[it.id] }
     val error = state.gradeErrors[course?.id]
@@ -59,13 +61,18 @@ internal fun GradesScreen(
     ) {
         item(key = "heading") {
             if (course == null) {
-                Text(
-                    stringResource(R.string.grades),
-                    Modifier.padding(bottom = 8.dp).semantics { heading() },
-                    style = MaterialTheme.typography.headlineLarge,
-                )
+                ScreenHeading(stringResource(R.string.grades), Modifier.padding(bottom = 8.dp))
             } else {
-                CourseHeading(course, onBack, R.string.back_to_grades)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { CourseHeading(course, onBack, R.string.back_to_grades) }
+                        refreshAction?.invoke()
+                    }
+                    if (report != null && error != R.string.error_cache) {
+                        Text(stringResource(R.string.grade_report_synced_at, localDeadline(report.syncedAt)),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
         if (error != null) {
@@ -213,12 +220,10 @@ private fun GradeRow(
             label = "grade score",
         ) { displayedScore ->
             if (displayedScore.isNotBlank()) {
-                Text(
-                    displayedScore,
-                    color = scoreColor,
-                    textAlign = TextAlign.End,
-                    style = MaterialTheme.typography.titleMedium,
-                )
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
+                    Text(displayedScore, Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = scoreColor,
+                        textAlign = TextAlign.End, style = MaterialTheme.typography.titleMedium)
+                }
             }
         }
     }

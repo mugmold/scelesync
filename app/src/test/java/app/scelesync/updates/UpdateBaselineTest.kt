@@ -58,7 +58,7 @@ class UpdateBaselineTest {
         assertTrue(baseline.checkDeadlines(listOf(withOutline), calendar).second.isEmpty())
 
         val renamed = entry.copy(event = event.copy(title = "Revised course survey closes"))
-        assertEquals(listOf(SceleUpdate.DeadlineChanged(entry.key, entry.title, course.title, entry.dueAt, titleChanged = true)),
+        assertEquals(listOf(SceleUpdate.DeadlineChanged(entry.key, entry.title, course.title, entry.dueAt, titleChanged = true, courseId = course.id)),
             baseline.checkDeadlines(listOf(renamed), calendar).second)
     }
 
@@ -73,7 +73,7 @@ class UpdateBaselineTest {
         val movedQuiz = quiz.copy(dueAt = now.plusSeconds(900))
         val later = now.plusSeconds(600)
         val (partial, changes) = baseline.checkDeadlines(listOf(movedQuiz), quizzes, later)
-        assertEquals(listOf(SceleUpdate.DeadlineChanged(quiz.key, quiz.title, course.title, movedQuiz.dueAt, previousDueAt = quiz.dueAt)), changes)
+        assertEquals(listOf(SceleUpdate.DeadlineChanged(quiz.key, quiz.title, course.title, movedQuiz.dueAt, previousDueAt = quiz.dueAt, courseId = course.id)), changes)
         assertEquals(assignments.associateWith { now } + quizzes.associateWith { later }, partial.verifiedDeadlinesAt)
 
         val restored = partial.checkDeadlines(listOf(assignment, movedQuiz), verified)

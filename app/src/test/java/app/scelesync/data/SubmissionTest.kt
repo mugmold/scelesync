@@ -102,14 +102,15 @@ class SubmissionTest {
     }
 
     @Test
-    fun detailWaitsForStatusVerifiedAfterOpening() {
+    fun detailCanShowTheCachedStatusAfterARefreshFails() {
         val cached = SubmissionCheck(SubmissionStatus.NOT_SUBMITTED, now.minusSeconds(60), canRemind = true)
         val submitted = SubmissionCheck(SubmissionStatus.SUBMITTED, now.plusSeconds(1))
         val unavailable = SubmissionCheck(SubmissionStatus.UNKNOWN, now.plusSeconds(1)).retainVerifiedSubmission(submitted)
 
-        assertEquals(null, cached.verifiedSince(now))
-        assertEquals(submitted, submitted.verifiedSince(now))
-        assertEquals(null, unavailable.verifiedSince(now))
+        assertEquals(null, cached.forActivityDetail(now, checkFailed = false))
+        assertEquals(cached, cached.forActivityDetail(now, checkFailed = true))
+        assertEquals(submitted, submitted.forActivityDetail(now, checkFailed = false))
+        assertEquals(unavailable, unavailable.forActivityDetail(now, checkFailed = false))
     }
 
     @Test

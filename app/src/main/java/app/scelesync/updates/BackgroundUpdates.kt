@@ -40,8 +40,11 @@ internal data class UpdateSettings(
     val systemAllowed: Boolean,
     val reminders: Boolean,
     val reminderWindows: Set<ReminderWindow>,
+    val discussionWindows: Set<ReminderWindow>,
+    val mutedCourseIds: Set<Long>,
 ) {
     val enabled get() = generation != null
+    fun windowsFor(module: String) = reminderWindowsFor(module, reminderWindows, discussionWindows)
 }
 
 internal class BackgroundUpdates(private val app: SceleApplication) {
@@ -61,6 +64,10 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             reminderWindows = preferences.getStringSet(REMINDER_WINDOWS, null)?.let { saved ->
                 ReminderWindow.entries.filterTo(linkedSetOf()) { it.name in saved }
             } ?: DefaultReminderWindows,
+            discussionWindows = preferences.getStringSet(DISCUSSION_WINDOWS, null)?.let { saved ->
+                DiscussionReminderWindows.filterTo(linkedSetOf()) { it.name in saved }
+            } ?: DiscussionReminderWindows,
+            mutedCourseIds = preferences.getStringSet(MUTED_COURSES, null).orEmpty().mapNotNullTo(HashSet(), String::toLongOrNull),
         )
     )
     val settings = mutableSettings.asStateFlow()
@@ -137,14 +144,28 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         }
     }
 
-    fun setReminderWindow(window: ReminderWindow, enabled: Boolean) {
-        val current = settings.value.reminderWindows
+    fun setReminderWindow(window: ReminderWindow, enabled: Boolean, discussion: Boolean = false) {
+        if (discussion && window !in DiscussionReminderWindows) return
+        val state = settings.value
+        val current = if (discussion) state.discussionWindows else state.reminderWindows
         val selected = if (enabled) current + window else current - window
         if (selected == current) return
-        preferences.edit { putStringSet(REMINDER_WINDOWS, selected.mapTo(hashSetOf()) { it.name }) }
-        mutableSettings.value = settings.value.copy(reminderWindows = selected)
+        preferences.edit {
+            putStringSet(if (discussion) DISCUSSION_WINDOWS else REMINDER_WINDOWS, selected.mapTo(HashSet()) { it.name })
+        }
+        mutableSettings.value = if (discussion) state.copy(discussionWindows = selected) else state.copy(reminderWindows = selected)
         scheduler.cancelReminders()
         enqueueReminderCheck(Instant.now())
+    }
+
+    fun setCourseMuted(courseId: Long, muted: Boolean) {
+        val state = settings.value
+        val courses = if (muted) state.mutedCourseIds + courseId else state.mutedCourseIds - courseId
+        if (courses == state.mutedCourseIds) return
+        preferences.edit { putStringSet(MUTED_COURSES, courses.mapTo(HashSet(), Long::toString)) }
+        mutableSettings.value = state.copy(mutedCourseIds = courses)
+        if (muted) notifications.clearCourse(courseId)
+        else enqueueReminderCheck(Instant.now())
     }
 
     suspend fun loadInbox(accountId: Long) = inbox.load(accountId)
@@ -204,8 +225,10 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         setEnabled(false)
         setShowGradeValues(false)
         setReminders(true)
-        preferences.edit { remove(REMINDER_WINDOWS) }
-        mutableSettings.value = settings.value.copy(reminderWindows = DefaultReminderWindows)
+        preferences.edit { remove(REMINDER_WINDOWS).remove(DISCUSSION_WINDOWS).remove(MUTED_COURSES) }
+        mutableSettings.value = settings.value.copy(
+            reminderWindows = DefaultReminderWindows, discussionWindows = DiscussionReminderWindows, mutedCourseIds = emptySet(),
+        )
         mutableRun.value = Run()
         baselineStore.clear()
         inbox.clear()
@@ -368,8 +391,9 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
     private suspend fun deliver(accountId: Long, generation: String, changes: List<SceleUpdate>) {
         for (update in changes) {
             requireEnabled(generation)
+            if (update.courseId in settings.value.mutedCourseIds) continue
             if (update is SceleUpdate.DeadlineReminder) {
-                val selected = reminderWindowsFor(update.module, settings.value.reminderWindows)
+                val selected = settings.value.windowsFor(update.module)
                 if (!settings.value.reminders || update.delivery.window !in selected || !update.delivery.isActive(Instant.now())) continue
             }
             val reminder = (update as? SceleUpdate.DeadlineReminder)?.delivery
@@ -383,8 +407,9 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
     private fun scheduleNextReminder(deadlines: List<Deadline>, scan: ReminderScan) {
         val now = Instant.now()
         if (scan.moreDue) enqueueReminderCheck(now.plusSeconds(60))
-        val next = deadlines.filter(Deadline::supportsReminder).mapNotNull { deadline ->
-            val windows = reminderWindowsFor(deadline.module, settings.value.reminderWindows)
+        val current = settings.value
+        val next = deadlines.filter { it.supportsReminder && it.course.id !in current.mutedCourseIds }.mapNotNull { deadline ->
+            val windows = current.windowsFor(deadline.module)
             deadline.withSubmissionExtension(scan.statuses[deadline.submissionTarget]).nextReminderAt(now, windows)
         }.minOrNull() ?: return
         if (next <= now.plus(Duration.ofMinutes(30))) enqueueReminderCheck(next)
@@ -404,10 +429,11 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         changedKeys: Set<String> = emptySet(),
     ): ReminderScan {
         val previous = history.value.asReversed().mapNotNull(InboxEntry::reminder).associateBy(ReminderDelivery::deadlineKey)
-        val batch = ReminderBatch(deadlines, snapshot.submissions, previous, changedKeys)
-        return reminderScanner.scan(token, snapshot.account.id, batch, activeWindows = {
+        val eligibleDeadlines = deadlines.filter { it.course.id !in settings.value.mutedCourseIds }
+        val batch = ReminderBatch(eligibleDeadlines, snapshot.submissions, previous, changedKeys)
+        return reminderScanner.scan(token, snapshot.account.id, batch, activeWindows = { module ->
             requireEnabled(generation)
-            settings.value.reminderWindows.takeIf { settings.value.reminders }
+            settings.value.takeIf(UpdateSettings::reminders)?.windowsFor(module)
         }) { update ->
             withContext(NonCancellable) { deliver(snapshot.account.id, generation, listOf(update)) }
         }
@@ -422,6 +448,8 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         private const val SHOW_GRADES = "show_grade_values"
         private const val DEADLINE_REMINDERS = "deadline_reminders"
         private const val REMINDER_WINDOWS = "reminder_windows"
+        private const val DISCUSSION_WINDOWS = "discussion_reminder_windows"
+        private const val MUTED_COURSES = "muted_courses"
     }
 }
 

@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
                             onRefresh = model::refresh,
                             onRefreshGrades = model::refreshGrades,
                             onRefreshCourseOutline = model::refreshCourseOutline,
+                            onRefreshSearchIndex = model::refreshSearchIndex,
                             onLoadMoreAnnouncements = model::loadMoreAnnouncements,
                             loadPreviewImage = model::loadPreviewImage,
                             savedCourseReading = model::savedCourseReading,
@@ -67,6 +68,8 @@ class MainActivity : ComponentActivity() {
                             onReadInbox = model::readInbox,
                             onMarkInboxEntryRead = model::markInboxEntryRead,
                             onRefreshSubmission = model::refreshSubmission,
+                            mutedCourseIds = settings.mutedCourseIds,
+                            onMuteCourse = services.updates::setCourseMuted,
                         )
                     }
                 }

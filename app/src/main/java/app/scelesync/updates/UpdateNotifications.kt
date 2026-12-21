@@ -17,8 +17,9 @@ import app.scelesync.R
 import java.time.Instant
 import java.time.Duration
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import android.text.format.DateFormat
+import app.scelesync.data.displayCalendarDate
+import app.scelesync.data.displayClock
 
 internal data class UpdateDestination(val deadlineKey: String?, val courseId: Long?, val inboxEntryId: String? = null) {
     companion object {
@@ -130,6 +131,7 @@ internal class UpdateNotifications(private val context: Context) {
             .setContentText(message)
             .setStyle(Notification.BigTextStyle().bigText(message))
             .addExtras(Bundle().apply {
+                putLong(EXTRA_NOTIFICATION_COURSE, update.courseId)
                 putString(EXTRA_GRADE_SCORE, score)
                 if (update is SceleUpdate.GradeChanged) {
                     putBoolean(EXTRA_GRADE_ITEM, true)
@@ -185,7 +187,24 @@ internal class UpdateNotifications(private val context: Context) {
         }.joinToString("\n")
     }
 
+    private fun Instant.notificationDate(): String {
+        val zone = ZoneId.systemDefault()
+        val date = atZone(zone)
+        val day = date.toLocalDate().displayCalendarDate(Instant.now().atZone(zone).toLocalDate())
+        return context.getString(R.string.due_at, day,
+            date.toLocalTime().displayClock(DateFormat.is24HourFormat(context)))
+    }
+
     fun clear() = manager.cancelAll()
+
+    fun clearCourse(courseId: Long) {
+        for (entry in manager.activeNotifications) {
+            val gradeCourse = GradeNotificationId.fromTag(entry.tag)?.course
+            if (entry.notification.extras.getLong(EXTRA_NOTIFICATION_COURSE) == courseId || gradeCourse == courseId) {
+                manager.cancel(entry.tag, entry.id)
+            }
+        }
+    }
 
     fun clearReminder(key: String) = manager.cancel("$REMINDER_TAG$key", NOTIFICATION_ID)
 
@@ -282,13 +301,10 @@ private const val REMINDER_TAG = "reminder/"
 private const val GRADE_TAG = "grade/"
 
 private const val EXTRA_GENERATION = "app.scelesync.updateGeneration"
+private const val EXTRA_NOTIFICATION_COURSE = "scelesync.courseId"
 private const val INBOX_ENTRY = "entry"
 private const val EXTRA_DEADLINE_OPENING = "app.scelesync.notificationDeadlineOpening"
 private const val EXTRA_REMINDER_DUE = "app.scelesync.notificationReminderDue"
 private const val EXTRA_GRADE_SCORE = "app.scelesync.notificationGradeScore"
 private const val EXTRA_GRADE_ITEM = "app.scelesync.notificationGradeItem"
 private const val EXTRA_GRADE_HIDDEN = "app.scelesync.notificationGradeHidden"
-
-private fun Instant.notificationDate() = DeadlineDate.format(atZone(ZoneId.systemDefault()))
-
-private val DeadlineDate = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)

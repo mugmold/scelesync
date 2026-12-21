@@ -15,6 +15,11 @@ import java.time.Instant
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
+internal sealed interface DetailRefresh {
+    data class CourseContents(val courseId: Long) : DetailRefresh
+    data class GradeReport(val courseId: Long) : DetailRefresh
+}
+
 internal sealed interface SceleUiState {
     data class Restoring(val error: Int? = null) : SceleUiState
     data class SignedOut(val busy: Boolean = false, val error: Int? = null) : SceleUiState
@@ -28,6 +33,7 @@ internal sealed interface SceleUiState {
         val backgroundSync: Boolean = false,
         val checkingUpdates: Boolean = false,
         val checkingSubmission: Boolean = false,
+        val detailRefresh: DetailRefresh? = null,
         val partial: Boolean = false,
         val error: Int? = null,
         val news: AnnouncementArchive = AnnouncementArchive(),
@@ -43,6 +49,7 @@ internal sealed interface SceleUiState {
         val gradeReports: Map<Long, CourseGradeReport> = emptyMap(),
         val gradeErrors: Map<Long?, Int> = emptyMap(),
         val submissions: Map<SubmissionTarget, SubmissionCheck> = emptyMap(),
+        val submissionErrors: Set<SubmissionTarget> = emptySet(),
     ) : SceleUiState {
         val isSyncing get() = hasForegroundSync || checkingUpdates
         val hasForegroundSync get() = busy || backgroundSync || checkingSubmission || loadingMoreAnnouncements

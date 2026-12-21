@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -38,7 +37,7 @@ import app.scelesync.updates.withinInboxRetention
 
 @Composable
 internal fun NotificationInboxScreen(entries: List<InboxEntry>, onBack: () -> Unit, onOpen: (UpdateDestination) -> Unit) {
-    val now = rememberCurrentTime()
+    val now = LocalDisplayNow.current
     val visible = remember(entries, now) { entries.withinInboxRetention(now) }
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -48,21 +47,21 @@ internal fun NotificationInboxScreen(entries: List<InboxEntry>, onBack: () -> Un
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
             }
-            Text(
-                stringResource(R.string.notification_inbox),
-                Modifier.semantics { heading() },
-                style = MaterialTheme.typography.titleLarge,
-            )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item(key = "inbox-heading") {
+                ScreenHeading(stringResource(R.string.notification_inbox), Modifier.padding(bottom = 10.dp))
+            }
             if (visible.isEmpty()) {
                 item {
-                    Text(stringResource(R.string.inbox_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FeaturePanel(Modifier.fillMaxWidth()) {
+                        Icon(painterResource(R.drawable.ic_inbox), null, tint = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.inbox_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             items(visible, key = InboxEntry::id) { entry ->

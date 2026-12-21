@@ -66,6 +66,7 @@ internal fun DeadlineControls(
     onBack: () -> Unit,
     onModeChange: (CourseMode) -> Unit,
     onFiltersChange: (AssignmentFilters) -> Unit,
+    viewPicker: (@Composable () -> Unit)? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
     val rangeTitle = if (filters.range == DateRange.CUSTOM && filters.customWindow != null) {
@@ -80,6 +81,7 @@ internal fun DeadlineControls(
 
     Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         CourseHeading(course, onBack)
+        viewPicker?.invoke()
         if (course != null) CourseNavigation(courseMode, onModeChange)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilterMenu(
@@ -98,6 +100,14 @@ internal fun DeadlineControls(
                 optionLabel = { stringResource(it.label) },
                 onSelect = { onFiltersChange(filters.copy(sort = it)) },
             )
+        }
+        val rangeHint = when (filters.range) {
+            DateRange.RECENT -> R.string.range_recent_description
+            DateRange.UPCOMING -> R.string.range_upcoming_description
+            else -> null
+        }
+        if (rangeHint != null) {
+            Text(stringResource(rangeHint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 

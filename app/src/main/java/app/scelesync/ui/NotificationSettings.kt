@@ -12,14 +12,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,8 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.scelesync.R
 import app.scelesync.updates.BackgroundUpdates
+import app.scelesync.updates.DiscussionReminderWindows
 import app.scelesync.updates.ReminderWindow
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NotificationSettings(
     updates: BackgroundUpdates,
@@ -88,12 +95,15 @@ internal fun NotificationSettings(
     }
 
     if (signedIn && showingSettings) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { showingSettings = false },
-            title = { Text(stringResource(R.string.settings)) },
-            text = {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(Modifier.fillMaxHeight(0.82f).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ScreenHeading(stringResource(R.string.settings))
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     SettingSwitch(
@@ -130,30 +140,41 @@ internal fun NotificationSettings(
                             onCheckedChange = updates::setReminders,
                         )
                         if (settings.reminders) {
-                            Text(stringResource(R.string.reminder_times), style = MaterialTheme.typography.titleSmall)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ReminderWindow.entries.forEach { window ->
-                                    val selected = window in settings.reminderWindows
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = { updates.setReminderWindow(window, !selected) },
-                                        label = { Text(window.reminderLabel()) },
-                                    )
-                                }
+                            ReminderTimePicker(R.string.reminder_times, ReminderWindow.entries, settings.reminderWindows) { window, selected ->
+                                updates.setReminderWindow(window, selected)
                             }
-                            Text(
-                                stringResource(R.string.discussion_reminder_times),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            ReminderTimePicker(R.string.discussion_reminder_times, DiscussionReminderWindows, settings.discussionWindows) { window, selected ->
+                                updates.setReminderWindow(window, selected, discussion = true)
+                            }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showingSettings = false }) { Text(stringResource(R.string.done)) }
-            },
-        )
+                Button(onClick = { showingSettings = false }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                    Text(stringResource(R.string.done))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReminderTimePicker(
+    @StringRes title: Int,
+    windows: Iterable<ReminderWindow>,
+    selected: Set<ReminderWindow>,
+    onChange: (ReminderWindow, Boolean) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(title), style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            windows.forEach { window ->
+                FilterChip(
+                    selected = window in selected,
+                    onClick = { onChange(window, window !in selected) },
+                    label = { Text(window.reminderLabel()) },
+                )
+            }
+        }
     }
 }
 

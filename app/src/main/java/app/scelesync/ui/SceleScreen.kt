@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -31,8 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -43,7 +43,6 @@ import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.SubmissionTarget
 import app.scelesync.updates.InboxEntry
 import app.scelesync.updates.UpdateDestination
-import java.time.Instant
 
 @Composable
 internal fun SceleScreen(
@@ -52,6 +51,7 @@ internal fun SceleScreen(
     onRefresh: (Boolean) -> Unit,
     onRefreshGrades: (Long?, Boolean) -> Unit,
     onRefreshCourseOutline: (Long, Boolean) -> Unit,
+    onRefreshSearchIndex: () -> Unit,
     onLoadMoreAnnouncements: () -> Unit,
     loadPreviewImage: PreviewImageLoader,
     savedCourseReading: SavedCourseReadingLoader,
@@ -64,7 +64,9 @@ internal fun SceleScreen(
     inbox: List<InboxEntry>,
     onReadInbox: () -> Unit,
     onMarkInboxEntryRead: (String) -> Unit,
-    onRefreshSubmission: (SubmissionTarget, String?, Instant?) -> Unit,
+    onRefreshSubmission: (SubmissionTarget, String?) -> Unit,
+    mutedCourseIds: Set<Long>,
+    onMuteCourse: (Long, Boolean) -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
@@ -82,6 +84,7 @@ internal fun SceleScreen(
                     onRefresh = onRefresh,
                     onRefreshGrades = onRefreshGrades,
                     onRefreshCourseOutline = onRefreshCourseOutline,
+                    onRefreshSearchIndex = onRefreshSearchIndex,
                     onLoadMoreAnnouncements = onLoadMoreAnnouncements,
                     loadPreviewImage = loadPreviewImage,
                     savedCourseReading = savedCourseReading,
@@ -94,6 +97,8 @@ internal fun SceleScreen(
                     onReadInbox = onReadInbox,
                     onMarkInboxEntryRead = onMarkInboxEntryRead,
                     onRefreshSubmission = onRefreshSubmission,
+                    mutedCourseIds = mutedCourseIds,
+                    onMuteCourse = onMuteCourse,
                 )
             }
         }
@@ -136,20 +141,10 @@ private fun SignInScreen(state: SceleUiState.SignedOut, onSignIn: (String, Strin
             .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text(
-            stringResource(R.string.app_name),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            stringResource(R.string.sign_in),
-            modifier = Modifier.semantics { heading() },
-            style = MaterialTheme.typography.headlineLarge,
-        )
-        Text(
-            stringResource(R.string.sign_in_hint),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        FeaturePanel(Modifier.fillMaxWidth()) {
+            Icon(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+            ScreenHeading(stringResource(R.string.app_name), subtitle = stringResource(R.string.sign_in_hint))
+        }
         OutlinedTextField(
             value = username,
             onValueChange = { username = it },
