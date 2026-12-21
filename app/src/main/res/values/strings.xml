@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SceleSync</string>
+    <string name="home_good_morning">Good Morning!</string>
+    <string name="home_good_afternoon">Good Afternoon!</string>
+    <string name="home_good_evening">Good Evening!</string>
+    <string name="home_date_and_time">%1$s %2$s</string>
     <string name="sign_in">Sign in to SCELE</string>
     <string name="sign_in_hint">Use your SCELE account to see your courses and assignments.</string>
     <string name="username">Username</string>
@@ -39,7 +43,8 @@
     <string name="dashboard_synced_at">Dashboard synced %1$s</string>
     <string name="dashboard_synced_just_now">Dashboard synced just now</string>
     <string name="course_contents_synced_at">Course contents synced %1$s</string>
-    <string name="grade_report_synced_at">Grade report synced %1$s</string>
+    <string name="grades_refresh_failed_cached">Couldn’t refresh grades. Showing grades saved on this device.</string>
+    <string name="grades_refresh_failed">Couldn’t load grades. Check your connection and try again.</string>
     <string name="refresh_course_contents">Refresh course contents</string>
     <string name="refresh_grade_report">Refresh grade report</string>
     <string name="feed_partial">Some deadlines could not be verified. Saved items may be out of date.</string>
@@ -52,6 +57,16 @@
     <string name="instructions">Instructions</string>
     <string name="checking_activity_details">Checking activity details…</string>
     <string name="submission_unavailable">Submission status unavailable</string>
+    <string name="submission_saved_unverified">Showing the last known submission status.</string>
+    <string name="activity_refresh_failed_cached">Couldn’t refresh the details. Showing what was saved on this device.</string>
+    <string name="activity_refresh_failed">Couldn’t load the activity details. Check your connection and try again.</string>
+    <string name="activity_partial">Some details couldn’t be loaded. The content below may be incomplete.</string>
+    <string name="agenda_refresh_failed_cached">Couldn’t refresh the calendar. Showing saved activity dates.</string>
+    <string name="agenda_refresh_failed">Couldn’t load the calendar. Check your connection and try again.</string>
+    <string name="agenda_has_activities">Has activities</string>
+    <string name="agenda_browsing_limit">The agenda covers one year before and after today.</string>
+    <string name="agenda_today_label">Today, %1$s</string>
+    <string name="notification_settings">Notification settings</string>
     <string name="mute_course">Mute course notifications</string>
     <string name="unmute_course">Unmute course notifications</string>
     <string name="search_all_courses">Search all courses</string>
@@ -61,6 +76,8 @@
         <item quantity="other">Activity content available for %1$d of %2$d courses</item>
     </plurals>
     <string name="no_search_results">No matching courses or activities.</string>
+    <string name="no_saved_search_results">No matches in saved data. Some course content hasn’t been loaded yet.</string>
+    <string name="searching_activities">Searching activities…</string>
     <string name="agenda">Agenda</string>
     <string name="deadline_list">List</string>
     <string name="previous_week">Previous week</string>
@@ -115,6 +132,7 @@
     <string name="recently_passed">Passed in the last 5 days</string>
     <string name="deadline_passed">Passed</string>
     <string name="no_announcements">No announcements to show.</string>
+    <string name="announcement_no_longer_loaded">This announcement is no longer in the loaded list. Go back to see the latest announcements.</string>
     <string name="fetching_announcements">Syncing announcements…</string>
     <string name="announcements_partial">Some announcements could not be verified.</string>
     <string name="load_more">Load more</string>
@@ -160,8 +178,8 @@
     </plurals>
     <string name="settings">Settings</string>
     <string name="update_notifications">SCELE updates</string>
-    <string name="enable_update_notifications">Deadline and grade notifications</string>
-    <string name="enable_update_notifications_hint">Check for changes in the background and notify you about deadlines and grades.</string>
+    <string name="enable_update_notifications">Allow SceleSync notifications</string>
+    <string name="enable_update_notifications_hint">Turn off to stop all SceleSync notifications and background checks.</string>
     <string name="show_grade_values">Show grade scores in notifications</string>
     <string name="show_grade_values_hint">Include the score with the grade item title.</string>
     <string name="notifications_blocked">Android is blocking SceleSync notifications.</string>

@@ -126,15 +126,7 @@ internal fun CourseContentsScreen(
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back_to_courses))
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!course.isTeaching) {
-                                IconButton(onClick = { onMute(!muted) }) {
-                                    Icon(Icons.Default.Notifications, stringResource(if (muted) R.string.unmute_course else R.string.mute_course),
-                                        tint = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                            refreshAction()
-                        }
+                        refreshAction()
                     }
                     val title = course.title.sceleText()
                     Text(title.ifBlank { stringResource(R.string.unnamed_course) }, Modifier.semantics { heading() },
@@ -146,6 +138,12 @@ internal fun CourseContentsScreen(
                     if (outline != null && error != R.string.error_cache) {
                         Text(stringResource(R.string.course_contents_synced_at, localDeadline(outline.syncedAt)),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!course.isTeaching) {
+                        TextButton(onClick = { onMute(!muted) }) {
+                            Icon(Icons.Default.Notifications, contentDescription = null)
+                            Text(stringResource(if (muted) R.string.unmute_course else R.string.mute_course), Modifier.padding(start = 8.dp))
+                        }
                     }
                 }
                 if (!course.isTeaching) {
@@ -162,7 +160,7 @@ internal fun CourseContentsScreen(
             }
         }
         if (error != null) {
-            item(key = "error") { Text(stringResource(error), color = MaterialTheme.colorScheme.error) }
+            item(key = "error") { ReadingLoadNotice(error, hasContent = outline != null) }
         }
         when {
             outline == null && error == null -> item(key = "loading") {
@@ -289,12 +287,13 @@ private fun RestrictionNotice(reason: String) {
 private val PreviewImageExtensions = setOf("avif", "gif", "jpeg", "jpg", "png", "webp")
 
 @Composable
-internal fun ActivityDetailLoading(title: String, onBack: () -> Unit) {
+internal fun ActivityDetailLoading(title: String, onBack: () -> Unit, notice: (@Composable () -> Unit)? = null) {
     Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
         }
         Text(title.sceleText(), style = MaterialTheme.typography.headlineMedium)
+        notice?.invoke()
         LoadingStatus(R.string.checking_activity_details)
     }
 }
@@ -311,6 +310,7 @@ internal fun CourseContentDetail(
     showOpeningHistory: Boolean = false,
     deadlineDue: Instant? = null,
     submissionUnavailable: Boolean = false,
+    notice: (@Composable () -> Unit)? = null,
 ) {
     val uriHandler = LocalUriHandler.current
     var linkFailed by rememberSaveable { mutableStateOf(false) }
@@ -341,6 +341,7 @@ internal fun CourseContentDetail(
                 )
             }
         }
+        if (notice != null) item(key = "refresh-notice") { notice() }
         if (!activity?.dates.isNullOrEmpty() || submission != null || submissionUnavailable) {
             item {
                 val now = rememberCurrentTime()

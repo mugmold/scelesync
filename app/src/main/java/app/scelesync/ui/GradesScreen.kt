@@ -48,9 +48,11 @@ internal fun GradesScreen(
     onOpenCourse: (Long) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onRetry: () -> Unit,
     refreshAction: (@Composable () -> Unit)? = null,
 ) {
     val report = course?.let { state.gradeReports[it.id] }
+    val hasGrades = if (course == null) state.gradeOverview != null else report != null
     val error = state.gradeErrors[course?.id]
     val rows = remember(report) { report?.rows().orEmpty() }
     val total = report?.items?.firstOrNull { it.type == "course" }
@@ -68,21 +70,28 @@ internal fun GradesScreen(
                         Box(Modifier.weight(1f)) { CourseHeading(course, onBack, R.string.back_to_grades) }
                         refreshAction?.invoke()
                     }
-                    if (report != null && error != R.string.error_cache) {
-                        Text(stringResource(R.string.grade_report_synced_at, localDeadline(report.syncedAt)),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                 }
             }
         }
         if (error != null) {
-            item(key = "error") { Text(stringResource(error), color = MaterialTheme.colorScheme.error) }
-        } else if (state.busy && (if (course == null) state.gradeOverview == null else report == null)) {
+            item(key = "error") {
+                val message = if (error != R.string.error_service) error else if (hasGrades) {
+                    R.string.grades_refresh_failed_cached
+                } else {
+                    R.string.grades_refresh_failed
+                }
+                LoadNotice(
+                    stringResource(message),
+                    onRetry = onRetry.takeIf { course != null && error != R.string.error_access },
+                    retryEnabled = !state.isSyncing,
+                )
+            }
+        } else if (state.isSyncing && !hasGrades) {
             item(key = "loading") { LoadingStatus(R.string.fetching_grades) }
         }
         if (course == null) {
             val courses = state.courses.takingCourses
-            if (!state.busy && error == null && courses.isEmpty()) {
+            if (!state.isSyncing && error == null && courses.isEmpty()) {
                 item(key = "empty") { Text(stringResource(R.string.no_courses)) }
             }
             items(courses, key = Course::id) { enrolled ->

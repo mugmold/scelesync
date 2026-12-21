@@ -165,10 +165,7 @@ internal fun SyncHeader(
         Modifier.fillMaxWidth().padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(36.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
-        }
+        SceleBrandMark(Modifier.size(36.dp))
         Text(stringResource(R.string.app_name), Modifier.weight(1f).padding(start = 9.dp),
             style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (showSearchAction) IconButton(onClick = onOpenSearch) {
@@ -242,7 +239,7 @@ internal fun FeedStatus(
     val partial = showPartial && state.partial
     val message = state.error ?: when {
         partial -> R.string.feed_partial
-        state.busy && state.syncedAt == null -> loadingLabel
+        state.isSyncing && state.syncedAt == null -> loadingLabel
         else -> emptyLabel
     } ?: return
 
@@ -251,16 +248,8 @@ internal fun FeedStatus(
         return
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            stringResource(message),
-            color = if (state.error != null) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (partial && state.error == null && emptyLabel != null) {
-            Text(stringResource(emptyLabel), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    if (state.error != null || partial) LoadNotice(stringResource(message))
+    else Text(stringResource(message), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -333,12 +322,14 @@ internal fun DeadlineDetail(
     deadline: Deadline, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit, submission: SubmissionCheck? = null,
     showOpeningHistory: Boolean = false,
     submissionUnavailable: Boolean = false,
+    notice: (@Composable () -> Unit)? = null,
 ) {
     val assignment = deadline.assignment
     if (assignment != null) {
         AssignmentDetail(
             assignment.copy(dueAt = deadline.dueAt), loadPreviewImage, onBack, submission, showOpeningHistory,
             submissionUnavailable = submissionUnavailable || submission?.verified == false,
+            notice = notice,
         )
         return
     }
@@ -363,7 +354,7 @@ internal fun DeadlineDetail(
     )
     CourseContentDetail(
         deadline.course, deadline.title, activity.description, loadPreviewImage, onBack, activity,
-        submission, showOpeningHistory, deadline.dueAt, submissionUnavailable || submission?.verified == false,
+        submission, showOpeningHistory, deadline.dueAt, submissionUnavailable || submission?.verified == false, notice,
     )
 }
 
@@ -373,6 +364,7 @@ internal fun AssignmentDetail(
     showOpeningHistory: Boolean = false,
     extensionDue: Instant? = submission?.extensionDue,
     submissionUnavailable: Boolean = false,
+    notice: (@Composable () -> Unit)? = null,
 ) {
     val title = remember(assignment.title) { assignment.title.sceleText() }
     val course = remember(assignment.course) { assignment.course.title.sceleText() }
@@ -406,6 +398,7 @@ internal fun AssignmentDetail(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
+            notice?.invoke()
             val now = rememberCurrentTime()
             val opening = if (showOpeningHistory) assignment.opensAt else assignment.opensAt.futureOpening(now)
             val due = listOfNotNull(assignment.dueAt, extensionDue).maxOrNull()
@@ -508,8 +501,10 @@ internal fun ActivityStatuses(submission: SubmissionCheck?, passed: Boolean, una
     ) {
         SubmissionLabel(submission)
         if (passed) DeadlinePassedLabel()
-        if (unavailable && (submission == null || submission.status == SubmissionStatus.UNKNOWN)) {
-            Text(stringResource(R.string.submission_unavailable), style = MaterialTheme.typography.labelSmall)
+        if (unavailable) {
+            val label = if (submission == null || submission.status == SubmissionStatus.UNKNOWN) R.string.submission_unavailable
+            else R.string.submission_saved_unverified
+            Text(stringResource(label), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
         }
     }
 }

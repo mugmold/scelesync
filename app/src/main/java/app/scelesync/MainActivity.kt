@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             onSignIn = model::signIn,
                             onRefresh = model::refresh,
+                            onRefreshDeadlines = model::refreshDeadlines,
                             onRefreshGrades = model::refreshGrades,
                             onRefreshCourseOutline = model::refreshCourseOutline,
                             onRefreshSearchIndex = model::refreshSearchIndex,

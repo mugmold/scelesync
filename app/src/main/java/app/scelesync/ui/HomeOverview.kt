@@ -1,9 +1,18 @@
 package app.scelesync.ui
 
+import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,11 +42,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clip
 import app.scelesync.R
@@ -48,11 +61,20 @@ import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
 import app.scelesync.data.submissionTarget
 import java.time.Instant
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.time.ZonedDateTime
 import java.util.Locale
 
 private const val ANNOUNCEMENT_PREVIEW_COUNT = 3
 private val OverviewDate = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.ENGLISH)
+
+@StringRes
+internal fun homeGreeting(time: LocalTime): Int = when (time.hour) {
+    in 5..11 -> R.string.home_good_morning
+    in 12..17 -> R.string.home_good_afternoon
+    else -> R.string.home_good_evening
+}
 
 @Composable
 internal fun HomeOverview(
@@ -69,7 +91,7 @@ internal fun HomeOverview(
     onOpenAgenda: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val date = OverviewDate.format(currentTime.atZone(LocalTimeZone.current))
+    val localNow = currentTime.atZone(LocalTimeZone.current)
     val next = remember(deadlinePreview, currentTime) { deadlinePreview.firstOrNull { it.dueAt >= currentTime } }
     LazyColumn(
         state = listState,
@@ -79,7 +101,7 @@ internal fun HomeOverview(
     ) {
         item(key = "overview", contentType = "heading") {
             Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                ScreenHeading(date)
+                HomeGreetingHeader(localNow)
                 Surface(
                     onClick = onOpenSearch, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -161,6 +183,48 @@ internal fun HomeOverview(
 }
 
 @Composable
+private fun HomeGreetingHeader(now: ZonedDateTime) {
+    val time = now.toLocalTime()
+    val clock = localClock(time)
+    val date = OverviewDate.format(now)
+    val timestamp = stringResource(R.string.home_date_and_time, date, clock)
+    val colors = MaterialTheme.colorScheme
+    val secondary = MaterialTheme.typography.bodyMedium
+    val digits = secondary.copy(fontFeatureSettings = "tnum")
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        HomeTimeText(
+            stringResource(homeGreeting(time)), MaterialTheme.typography.displaySmall, colors.onSurface,
+            Modifier.semantics { heading() },
+        )
+        FlowRow(
+            Modifier.clearAndSetSemantics { contentDescription = timestamp },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            HomeTimeText(date, secondary, colors.onSurfaceVariant)
+            Row {
+                HomeTimeText(clock.substringBefore(':'), digits, colors.onSurfaceVariant)
+                Text(":", style = digits, color = colors.onSurfaceVariant)
+                HomeTimeText(clock.substringAfter(':'), digits, colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTimeText(value: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    AnimatedContent(
+        targetState = value,
+        modifier = modifier,
+        transitionSpec = {
+            (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
+                (slideOutVertically(tween(200)) { -it / 3 } + fadeOut(tween(150)))
+        },
+        label = "home time change",
+    ) { text -> Text(text, style = style, color = color) }
+}
+
+@Composable
 internal fun AnnouncementsScreen(
     state: SceleUiState.SignedIn,
     listState: LazyListState,
@@ -222,8 +286,7 @@ private val SceleUiState.SignedIn.showAnnouncementStatus: Boolean
         busy && announcementsSyncedAt == null
 
 @Composable
-internal fun AnnouncementDetail(announcement: Announcement, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit) {
-    val title = remember(announcement.title) { announcement.title.sceleText() }
+internal fun AnnouncementDetail(announcement: Announcement?, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     var linkFailed by remember { mutableStateOf(false) }
     val openLink: (String) -> Unit = { url ->
@@ -244,6 +307,11 @@ internal fun AnnouncementDetail(announcement: Announcement, loadPreviewImage: Pr
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (announcement == null) {
+                LoadNotice(stringResource(R.string.announcement_no_longer_loaded))
+                return@Column
+            }
+            val title = remember(announcement.title) { announcement.title.sceleText() }
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             PublicationDate(announcement.publishedAt)
             if (announcement.contentHtml.isNotBlank()) {

@@ -16,7 +16,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -32,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -49,6 +47,7 @@ internal fun SceleScreen(
     state: SceleUiState,
     onSignIn: (String, String) -> Unit,
     onRefresh: (Boolean) -> Unit,
+    onRefreshDeadlines: (Boolean) -> Unit,
     onRefreshGrades: (Long?, Boolean) -> Unit,
     onRefreshCourseOutline: (Long, Boolean) -> Unit,
     onRefreshSearchIndex: () -> Unit,
@@ -82,6 +81,7 @@ internal fun SceleScreen(
                 is SceleUiState.SignedIn -> SignedInScreen(
                     state = state,
                     onRefresh = onRefresh,
+                    onRefreshDeadlines = onRefreshDeadlines,
                     onRefreshGrades = onRefreshGrades,
                     onRefreshCourseOutline = onRefreshCourseOutline,
                     onRefreshSearchIndex = onRefreshSearchIndex,
@@ -142,7 +142,7 @@ private fun SignInScreen(state: SceleUiState.SignedOut, onSignIn: (String, Strin
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         FeaturePanel(Modifier.fillMaxWidth()) {
-            Icon(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+            SceleBrandMark(Modifier.size(56.dp))
             ScreenHeading(stringResource(R.string.app_name), subtitle = stringResource(R.string.sign_in_hint))
         }
         OutlinedTextField(

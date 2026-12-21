@@ -149,6 +149,14 @@ internal fun CourseForumScreen(
         }
     }
     val (open, linkFailed) = rememberReadingBrowser()
+    val retryForum: () -> Unit = {
+        if (!checking) {
+            checking = true
+            forceNextRequest = true
+            page = 0
+            refresh++
+        }
+    }
 
     BackHandler(enabled = viewingThread || showDescription) {
         if (viewingThread) discussionId = null else showDescription = false
@@ -168,7 +176,9 @@ internal fun CourseForumScreen(
         return
     }
     if (showDescription) {
-        ForumDescriptionScreen(description, forumUrl, loadImage, open, linkFailed) { showDescription = false }
+        ForumDescriptionScreen(description, forumUrl, loadImage, open, linkFailed, error, forum?.partial == true, checking, retryForum) {
+            showDescription = false
+        }
         return
     }
 
@@ -179,14 +189,7 @@ internal fun CourseForumScreen(
             refreshing = requestPending,
             retryHintAt = retryHintAt,
             refreshLabel = R.string.refresh_forum,
-            onRefresh = {
-                if (!checking) {
-                    checking = true
-                    forceNextRequest = true
-                    page = 0
-                    refresh++
-                }
-            },
+            onRefresh = retryForum,
         )
         LazyColumn(
             state = listState,
@@ -209,8 +212,10 @@ internal fun CourseForumScreen(
                     )
                 }
             }
-            error?.let { message -> item("error") { ReaderMessage(message) } }
-            if (forum?.partial == true) item("partial") { ReaderMessage(R.string.error_service) }
+            error?.let { message -> item("error") { ReadingLoadNotice(message, forum != null, retryForum, !checking) } }
+            if (error == null && forum?.partial == true) item("partial") {
+                LoadNotice(stringResource(R.string.activity_partial), retryForum, !checking)
+            }
             if (!checking && error == null && forum?.discussions.isNullOrEmpty()) {
                 item("empty") { ReaderMessage(R.string.no_discussions) }
             }
@@ -292,6 +297,10 @@ private fun ForumDescriptionScreen(
     loadImage: PreviewImageLoader,
     open: (String) -> Unit,
     linkFailed: Boolean,
+    error: Int?,
+    partial: Boolean,
+    checking: Boolean,
+    onRetry: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -300,6 +309,8 @@ private fun ForumDescriptionScreen(
             contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (error != null) item { ReadingLoadNotice(error, description.isNotBlank(), onRetry, !checking) }
+            else if (partial) item { LoadNotice(stringResource(R.string.activity_partial), onRetry, !checking) }
             item { MoodlePreview(description, forumUrl, loadImage, open, allowProfileLinks = false) }
             item {
                 ReaderActions { BrowserButton(forumUrl, open) }
@@ -347,9 +358,9 @@ private fun ForumThreadScreen(
                         if (original == null) ReaderActions { BrowserButton(url, open) }
                         if (linkFailed && original == null) ReaderMessage(R.string.error_open_link)
                         if (showInitialLoading) LoadingStatus(R.string.fetching_posts)
-                        if (error != null) ReaderMessage(error)
-                        if (thread?.partial == true) ReaderMessage(R.string.error_service)
-                        if (thread != null && posts.isEmpty()) ReaderMessage(R.string.no_forum_posts)
+                        if (error != null) ReadingLoadNotice(error, thread != null, refresh, !pending)
+                        else if (thread?.partial == true) LoadNotice(stringResource(R.string.activity_partial), refresh, !pending)
+                        else if (thread != null && posts.isEmpty()) ReaderMessage(R.string.no_forum_posts)
                     }
                 }
             }
@@ -439,7 +450,9 @@ internal fun CoursePageScreen(
         ) {
             val html = page?.html?.ifBlank { activity.description } ?: activity.description
             if (pending && page == null && html.isBlank()) item("loading") { LoadingStatus(R.string.fetching_page) }
-            if (error != null) item("error") { ReaderMessage(error) }
+            if (error != null) item("error") {
+                ReadingLoadNotice(error, hasContent = page != null || html.isNotBlank(), refresh, !pending)
+            }
             if (html.isNotBlank() && url != null) item("page") { MoodlePreview(html, url, loadImage, open) }
             if (page != null && error == null && html.isBlank()) item("empty") { ReaderMessage(R.string.empty_page) }
             item("files") { ReadingAttachments(page?.files ?: activity.files, open) }

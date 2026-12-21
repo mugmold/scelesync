@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -67,7 +68,7 @@ internal fun GlobalSearchScreen(
     onOpen: (SearchDestination) -> Unit,
 ) {
     val focus = remember { FocusRequester() }
-    val index by produceState(emptyList<SearchItem>(), state.courses, state.courseOutlines, state.announcements, state.assignments) {
+    val index by produceState<List<SearchItem>?>(null, state.courses, state.courseOutlines, state.announcements, state.assignments) {
         value = withContext(Dispatchers.Default) {
             val assignments = state.assignments.associateBy { it.moduleId }
             buildList {
@@ -101,11 +102,14 @@ internal fun GlobalSearchScreen(
         }
     }
     val terms = remember(query) { query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).filter(String::isNotBlank) }
-    val results by produceState(emptyList<SearchItem>(), index, terms) {
-        value = withContext(Dispatchers.Default) {
-            if (terms.isEmpty()) index.filter { it.type == "course" }
-            else index.filter { result -> terms.all(result.text::contains) }
-                .sortedByDescending { item -> terms.count { item.title.contains(it, ignoreCase = true) } }
+    val results by key(terms) {
+        produceState<List<SearchItem>?>(null, index) {
+            val searchable = index ?: return@produceState
+            value = withContext(Dispatchers.Default) {
+                if (terms.isEmpty()) searchable.filter { it.type == "course" }
+                else searchable.filter { result -> terms.all(result.text::contains) }
+                    .sortedByDescending { item -> terms.count { item.title.contains(it, ignoreCase = true) } }
+            }
         }
     }
     val missing = state.courses.count { it.id !in state.courseOutlines }
@@ -140,10 +144,17 @@ internal fun GlobalSearchScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (results.isEmpty() && terms.isNotEmpty()) item {
-                Text(stringResource(R.string.no_search_results), Modifier.padding(vertical = 12.dp))
+            val shown = results
+            when {
+                shown == null || shown.isEmpty() && state.isSyncing && missing > 0 -> item(key = "search-loading") {
+                    LoadingStatus(R.string.searching_activities)
+                }
+                shown.isEmpty() && terms.isNotEmpty() -> item(key = "search-empty") {
+                    val message = if (missing == 0) R.string.no_search_results else R.string.no_saved_search_results
+                    Text(stringResource(message), Modifier.padding(vertical = 12.dp))
+                }
             }
-            items(results, key = { it.destination.toString() }) { item ->
+            items(shown.orEmpty(), key = { it.destination.toString() }) { item ->
                 Surface(onClick = { onOpen(item.destination) }, shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),

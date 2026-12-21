@@ -20,6 +20,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -36,7 +37,9 @@ import app.scelesync.updates.UpdateDestination
 import app.scelesync.updates.withinInboxRetention
 
 @Composable
-internal fun NotificationInboxScreen(entries: List<InboxEntry>, onBack: () -> Unit, onOpen: (UpdateDestination) -> Unit) {
+internal fun NotificationInboxScreen(
+    entries: List<InboxEntry>, onBack: () -> Unit, onOpen: (UpdateDestination) -> Unit, onOpenSettings: () -> Unit,
+) {
     val now = LocalDisplayNow.current
     val visible = remember(entries, now) { entries.withinInboxRetention(now) }
     Column(Modifier.fillMaxSize()) {
@@ -47,6 +50,8 @@ internal fun NotificationInboxScreen(entries: List<InboxEntry>, onBack: () -> Un
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
             }
+            Box(Modifier.weight(1f))
+            TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.notification_settings)) }
         }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),

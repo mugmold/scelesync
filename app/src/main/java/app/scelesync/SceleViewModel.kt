@@ -111,22 +111,29 @@ internal class SceleViewModel(
         }
     }
 
-    fun refresh(force: Boolean) {
+    fun refresh(force: Boolean) = refreshDashboard(DashboardSyncScope.Dashboard, force)
+
+    fun refreshDeadlines(force: Boolean) = refreshDashboard(DashboardSyncScope.Deadlines, force)
+
+    private fun refreshDashboard(scope: DashboardSyncScope, force: Boolean) {
         applyBackgroundRun()
         val current = mutableState.value as? SceleUiState.SignedIn ?: return
         val active = session ?: return
         if (current.isSyncing) return
 
         val now = Instant.now()
-        val refreshWork = force || workSchedule.isDue(current.syncedAt, now)
-        val refreshNews = force || newsSchedule.isDue(current.announcementsSyncedAt, now)
-        if (!refreshWork && !refreshNews) return
+        val plan = dashboardSyncPlan(
+            scope, force,
+            deadlinesDue = workSchedule.isDue(current.syncedAt, now),
+            announcementsDue = newsSchedule.isDue(current.announcementsSyncedAt, now),
+        )
+        if (!plan.hasWork) return
 
         val cached = current.syncedAt != null || current.announcementsSyncedAt != null ||
             current.courses.isNotEmpty() || current.announcements.isNotEmpty()
         val visible = force || !cached
         val loading = current.copy(busy = visible, backgroundSync = !visible)
-        launchRefresh(loading) { syncDashboard(active, loading, force, refreshWork, refreshNews) }
+        launchRefresh(loading) { syncDashboard(active, loading, plan) }
     }
 
     fun markInboxEntryRead(id: String) {
@@ -551,15 +558,13 @@ internal class SceleViewModel(
     private suspend fun syncDashboard(
         active: Session,
         current: SceleUiState.SignedIn,
-        force: Boolean,
-        refreshWork: Boolean,
-        refreshNews: Boolean,
+        plan: DashboardSyncPlan,
     ) {
-        val work = if (refreshWork) syncAssignments(active, current) ?: return else SyncAttempt(current)
+        val work = if (plan.refreshDeadlines) syncAssignments(active, current) ?: return else SyncAttempt(current)
         if (session !== active) return
 
         val news = when {
-            !refreshNews -> SyncAttempt(work.state)
+            !plan.refreshAnnouncements -> SyncAttempt(work.state)
             work.failure.stopsFurtherSync() -> SyncAttempt(
                 work.state.copy(announcementsError = work.state.error),
                 work.error,
@@ -570,9 +575,18 @@ internal class SceleViewModel(
         var refreshed = news.state
         val outlineAttempts = mutableMapOf<Long, SceleException?>()
         var blocked = work.failure.stopsFurtherSync() || news.failure.stopsFurtherSync()
-        if (force && !blocked) {
-            for (id in news.state.courseOutlines.keys + news.state.courseOutlineErrors.keys) {
+        val grades = if (plan.refreshOtherLists && session === active && !blocked) {
+            syncGrades(active, refreshed, null) ?: return
+        } else null
+        if (grades != null) {
+            refreshed = grades.state
+            blocked = grades.failure.stopsFurtherSync()
+        }
+
+        if (plan.refreshOtherLists && !blocked) {
+            for (course in refreshed.courses) {
                 if (session !== active) return
+                val id = course.id
                 val attempt = syncCourseOutline(active, refreshed, id) ?: return
                 refreshed = attempt.state
                 outlineAttempts[id] = attempt.error
@@ -583,14 +597,9 @@ internal class SceleViewModel(
             }
         }
 
-        val grades = if (force && session === active && !blocked) {
-            syncGrades(active, refreshed, null) ?: return
-        } else null
-        if (grades != null) refreshed = grades.state
-
-        val completed = if (refreshed.error == null && !refreshed.partial &&
+        val completed = if (plan.canMarkDashboardSynced && refreshed.error == null && !refreshed.partial &&
             refreshed.announcementsError == null && !refreshed.news.firstPagePartial &&
-            (!force || refreshed.courseOutlineErrors.isEmpty() && null !in refreshed.gradeErrors)
+            (!plan.refreshOtherLists || !blocked && refreshed.courseOutlineErrors.isEmpty() && null !in refreshed.gradeErrors)
         ) {
             refreshed.copy(dashboardSyncedAt = Instant.now())
         } else {
@@ -600,8 +609,8 @@ internal class SceleViewModel(
         if (session !== active) return
         val saved = saveUpdatedSnapshot(active, current, completed.copy(busy = false, backgroundSync = false))
         if (session !== active) return
-        if (refreshWork) workSchedule.record(saved.error == null && !saved.partial, work.error)
-        if (refreshNews) newsSchedule.record(saved.announcementsError == null && !saved.news.firstPagePartial, news.error)
+        if (plan.refreshDeadlines) workSchedule.record(saved.error == null && !saved.partial, work.error)
+        if (plan.refreshAnnouncements) newsSchedule.record(saved.announcementsError == null && !saved.news.firstPagePartial, news.error)
         for ((id, error) in outlineAttempts) {
             outlineSchedules.getOrPut(id) { RefreshSchedule() }.record(id !in saved.courseOutlineErrors, error)
         }
