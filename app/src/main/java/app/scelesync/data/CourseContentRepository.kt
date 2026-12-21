@@ -14,13 +14,14 @@ internal class CourseContentRepository(
     private val nextChecks = mutableMapOf<CourseReadRequest, ReaderCheck>()
     private val refreshLock = Mutex()
 
-    suspend fun saved(token: String, request: CourseReadRequest, canRead: () -> Boolean): SavedCourseReading? {
+    suspend fun saved(accountId: Long, request: CourseReadRequest, canRead: () -> Boolean): SavedCourseReading? {
         if (!canRead()) return null
-        return cache.readForDisplay(token, request).takeIf { canRead() }
+        return cache.readForDisplay(accountId, request).takeIf { canRead() }
     }
 
     suspend fun fetch(
         token: String,
+        accountId: Long,
         request: CourseReadRequest,
         force: Boolean,
         onSyncing: () -> Unit,
@@ -37,7 +38,7 @@ internal class CourseContentRepository(
             return@withLock null
         }
 
-        val entry = cache.read(token, request)
+        val entry = cache.read(accountId, request)
         if (!canRead()) throw SceleException(SceleFailure.ACCESS_DENIED)
         if (!force && check == null && entry != null && entry.savedAt.isFresh(now)) {
             if (paging) return@withLock entry.reading
@@ -55,7 +56,7 @@ internal class CourseContentRepository(
                 is CourseReading.Thread -> reading.partial
                 is CourseReading.Page -> false
             }
-            val saved = !partial && cache.write(token, request, reading, canRead)
+            val saved = !partial && cache.write(accountId, request, reading, canRead)
             if (!canRead()) throw SceleException(SceleFailure.ACCESS_DENIED)
             if (!paging) {
                 val nextCheck = if (saved) Instant.now().plusSeconds(CACHE_LIFETIME_SECONDS) else refreshRetryAt(null)
@@ -70,15 +71,15 @@ internal class CourseContentRepository(
                         nextChecks.keys.removeAll { it is CourseReadRequest.Thread &&
                             it.courseId == request.courseId && it.moduleId == request.moduleId }
                     }
-                    cache.forget(request)
+                    cache.forget(accountId, request)
                 }
             }
             throw error
         }
     }
 
-    suspend fun loadImage(token: String, url: String, isCurrent: () -> Boolean): PreviewImage? {
-        val cached = imageCache.read(token, url)
+    suspend fun loadImage(token: String, accountId: Long, url: String, isCurrent: () -> Boolean): PreviewImage? {
+        val cached = imageCache.read(accountId, token, url)
         if (!isCurrent()) return null
         if (cached?.isFresh(Instant.now()) == true) return cached.image
 
@@ -86,11 +87,11 @@ internal class CourseContentRepository(
         if (!isCurrent()) return null
         val image = when (result) {
             is PreviewImageResult.Loaded -> {
-                imageCache.write(token, url, result.image, isCurrent)
+                imageCache.write(accountId, url, result.image, isCurrent)
                 result.image
             }
             PreviewImageResult.Missing -> {
-                imageCache.forget(token, url)
+                imageCache.forget(accountId, token, url)
                 null
             }
             PreviewImageResult.Unavailable -> cached?.image
@@ -98,23 +99,21 @@ internal class CourseContentRepository(
         return image.takeIf { isCurrent() }
     }
 
-    suspend fun retainActivities(courseId: Long, readable: Set<Long>) {
+    suspend fun retainActivities(accountId: Long, courseId: Long, readable: Set<Long>) {
         nextChecks.keys.removeAll { it.courseId == courseId && it.moduleId !in readable }
-        cache.retainActivities(courseId, readable)
+        cache.retainActivities(accountId, courseId, readable)
     }
 
     fun retainCourseSchedules(enrolled: Set<Long>) {
         nextChecks.keys.removeAll { it.courseId !in enrolled }
     }
 
-    suspend fun retainCourses(enrolled: Set<Long>) {
+    suspend fun retainCourses(accountId: Long, enrolled: Set<Long>) {
         retainCourseSchedules(enrolled)
-        cache.retainCourses(enrolled)
+        cache.retainCourses(accountId, enrolled)
     }
 
-    suspend fun clear() {
-        nextChecks.clear()
-        cache.clear()
-        imageCache.clear()
-    }
+    fun resetRefreshSchedules() = nextChecks.clear()
+
+    suspend fun migrateLegacy(accountId: Long, token: String) = cache.migrateLegacy(accountId, token)
 }

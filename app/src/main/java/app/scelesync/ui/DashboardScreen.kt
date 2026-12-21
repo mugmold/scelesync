@@ -63,7 +63,6 @@ import app.scelesync.data.DateRange
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.SubmissionTarget
 import app.scelesync.data.courseDeadlines
-import app.scelesync.data.futureOpening
 import app.scelesync.data.filterAndSort
 import app.scelesync.data.recentDeadlineRows
 import app.scelesync.data.submissionTarget
@@ -99,6 +98,7 @@ internal fun SignedInScreen(
     onMarkInboxEntryRead: (String) -> Unit,
     onRefreshSubmission: (SubmissionTarget, String?) -> Unit,
     mutedCourseIds: Set<Long>,
+    notificationsActive: Boolean,
     onMuteCourse: (Long, Boolean) -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(DashboardTab.HOME) }
@@ -153,7 +153,6 @@ internal fun SignedInScreen(
         openUpdate(destination)
         onUpdateOpened()
     }
-    LaunchedEffect(showInbox) { if (showInbox) onReadInbox() }
     ForegroundRefresh(showSearch, enabled = showSearch) {
         onRefresh(false)
         onRefreshSearchIndex()
@@ -393,7 +392,7 @@ internal fun SignedInScreen(
         if (showInbox) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                    NotificationInboxScreen(inbox, onBack, openUpdate, onOpenSettings)
+                    NotificationInboxScreen(inbox, onBack, openUpdate, onOpenSettings, onReadInbox)
                 }
             }
             return@BoxWithConstraints
@@ -403,56 +402,29 @@ internal fun SignedInScreen(
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                    if (waitingForSubmission && (activity != null || picked != null)) {
-                        ActivityDetailLoading(activity?.title ?: picked?.title.orEmpty(), onBack, detailNotice)
+                    if (waitingForSubmission && activity != null) {
+                        ActivityDetailLoading(activity.title, onBack, detailNotice)
                     } else if (announcementId != null) {
                         key(announcementId) { AnnouncementDetail(announcement, loadPreviewImage, onBack) }
                     } else if (course != null && activity != null) {
                         key("activity", activity.id) {
-                            when (activity.type) {
-                                "forum" -> CourseForumScreen(
-                                    course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
-                                    initialDiscussionId = courseDiscussionId,
-                                    initialDiscussionSubject = courseDiscussionSubject,
-                                )
-                                "page" -> CoursePageScreen(
-                                    course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
-                                )
-                                "assign", "quiz" -> {
-                                    val details = courseAssignments[activity.id]
-                                    if (details == null) {
-                                        CourseContentDetail(
-                                            course, activity.title, activity.description, loadPreviewImage, onBack, activity,
-                                            activeSubmission, showOpeningHistory = true,
-                                            deadlineDue = activitySchedules[activity.id]?.dueAt,
-                                            submissionUnavailable = submissionFailed || activeSubmission?.verified == false,
-                                            notice = detailNotice,
-                                        )
-                                    } else {
-                                        val preview = if (details.opensAt.futureOpening(now) != null) details else details.copy(
-                                            instructionsHtml = details.instructionsHtml.ifBlank { activity.description },
-                                            attachments = (details.attachments + activity.files).distinctBy { it.url ?: it.name },
-                                        )
-                                        AssignmentDetail(
-                                            preview,
-                                            loadPreviewImage,
-                                            onBack,
-                                            activeSubmission,
-                                            showOpeningHistory = true,
-                                            extensionDue = cachedSubmission?.extensionDue,
-                                            submissionUnavailable = submissionFailed || activeSubmission?.verified == false,
-                                            notice = detailNotice,
-                                        )
-                                    }
-                                }
-                                else -> CourseContentDetail(
-                                    course, activity.title, activity.description, loadPreviewImage, onBack, activity,
-                                    activeSubmission, showOpeningHistory = true,
-                                    deadlineDue = activitySchedules[activity.id]?.dueAt,
-                                    submissionUnavailable = submissionFailed || activeSubmission?.verified == false,
-                                    notice = detailNotice,
-                                )
-                            }
+                            DashboardActivityDetail(
+                                course = course,
+                                activity = activity,
+                                assignment = courseAssignments[activity.id],
+                                dueAt = activitySchedules[activity.id]?.dueAt,
+                                submission = activeSubmission,
+                                extensionDue = cachedSubmission?.extensionDue,
+                                submissionFailed = submissionFailed,
+                                discussionId = courseDiscussionId,
+                                discussionSubject = courseDiscussionSubject,
+                                now = now,
+                                loadPreviewImage = loadPreviewImage,
+                                savedCourseReading = savedCourseReading,
+                                fetchCourseReading = fetchCourseReading,
+                                onBack = onBack,
+                                notice = detailNotice,
+                            )
                         }
                     } else if (course != null && section != null) {
                         key("section", section.id) {
@@ -460,7 +432,10 @@ internal fun SignedInScreen(
                         }
                     } else if (picked != null) {
                         key(picked.key) {
-                            DeadlineDetail(picked, loadPreviewImage, onBack, activeSubmission, course != null, submissionFailed, detailNotice)
+                            DashboardDeadlineDetail(
+                                picked, waitingForSubmission, activeSubmission, course != null,
+                                submissionFailed, loadPreviewImage, onBack, detailNotice,
+                            )
                         }
                     }
                 }
@@ -600,6 +575,8 @@ internal fun SignedInScreen(
                             submissionErrors = state.submissionErrors,
                             currentTime = now,
                             muted = shownCourse.id in mutedCourseIds,
+                            notificationsActive = notificationsActive,
+                            onOpenSettings = onOpenSettings,
                             onMute = { onMuteCourse(shownCourse.id, it) },
                             refreshAction = {
                                 SyncButton(
@@ -689,8 +666,10 @@ internal fun SignedInScreen(
                                             )
                                         } else {
                                             key(picked.key) {
-                                                if (waitingForSubmission) ActivityDetailLoading(picked.title, onBack, detailNotice)
-                                                else DeadlineDetail(picked, loadPreviewImage, onBack, activeSubmission, course != null, submissionFailed, detailNotice)
+                                                DashboardDeadlineDetail(
+                                                    picked, waitingForSubmission, activeSubmission, course != null,
+                                                    submissionFailed, loadPreviewImage, onBack, detailNotice,
+                                                )
                                             }
                                         }
                                     }

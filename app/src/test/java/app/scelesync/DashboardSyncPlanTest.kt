@@ -9,7 +9,7 @@ class DashboardSyncPlanTest {
     fun deadlineRetryRefreshesOnlyDeadlinesAndLeavesDashboardTimestampAlone() {
         val plan = dashboardSyncPlan(DashboardSyncScope.Deadlines, force = true, deadlinesDue = false, announcementsDue = true)
 
-        assertEquals(DashboardSyncPlan(true, false, false, false), plan)
+        assertEquals(DashboardSyncPlan(true, false, false), plan)
     }
 
     @Test
@@ -24,7 +24,7 @@ class DashboardSyncPlanTest {
         val automatic = dashboardSyncPlan(DashboardSyncScope.Dashboard, force = false, deadlinesDue = false, announcementsDue = true)
         val manual = dashboardSyncPlan(DashboardSyncScope.Dashboard, force = true, deadlinesDue = false, announcementsDue = false)
 
-        assertEquals(DashboardSyncPlan(false, true, false, true), automatic)
-        assertEquals(DashboardSyncPlan(true, true, true, true), manual)
+        assertEquals(DashboardSyncPlan(false, true, false), automatic)
+        assertEquals(DashboardSyncPlan(true, true, true), manual)
     }
 }

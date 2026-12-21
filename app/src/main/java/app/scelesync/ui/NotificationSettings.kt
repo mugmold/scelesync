@@ -61,7 +61,7 @@ internal fun NotificationSettings(
         updates.refreshPermission()
     }
 
-    val notificationsActive = settings.enabled && settings.systemAllowed
+    val notificationsActive = settings.notificationsActive
     LaunchedEffect(signedIn, notificationsActive) {
         if (signedIn) {
             if (updates.consumeStartupPrompt()) showingPrompt = true

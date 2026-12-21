@@ -44,6 +44,7 @@ internal data class UpdateSettings(
     val mutedCourseIds: Set<Long>,
 ) {
     val enabled get() = generation != null
+    val notificationsActive get() = enabled && systemAllowed
     fun windowsFor(module: String) = reminderWindowsFor(module, reminderWindows, discussionWindows)
 }
 
@@ -168,7 +169,11 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         else enqueueReminderCheck(Instant.now())
     }
 
-    suspend fun loadInbox(accountId: Long) = inbox.load(accountId)
+    suspend fun loadInbox(
+        accountId: Long,
+        markAllRead: Boolean = false,
+        isCurrentAccount: () -> Boolean = { true },
+    ) = inbox.load(accountId, markAllRead, isCurrentAccount)
 
     suspend fun markInboxEntryRead(accountId: Long, id: String, isCurrentAccount: () -> Boolean) =
         inbox.markRead(accountId, id, isCurrentAccount)
@@ -230,8 +235,8 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             reminderWindows = DefaultReminderWindows, discussionWindows = DiscussionReminderWindows, mutedCourseIds = emptySet(),
         )
         mutableRun.value = Run()
+        inbox.reset()
         baselineStore.clear()
-        inbox.clear()
     }
 
     suspend fun sync(generation: String, remindersOnly: Boolean = false): Boolean = withContext(Dispatchers.Main.immediate) {
@@ -271,9 +276,10 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
     }
 
     private suspend fun syncSnapshot(generation: String, remindersOnly: Boolean): Boolean {
-        val token = app.sessions.read() ?: return true
+        val session = app.sessions.read() ?: return true
+        val token = session.token
         val saved = try {
-            app.dashboardCache.read(token)
+            app.dashboardCache.read(session)
         } catch (_: LocalStorageException) {
             null
         }
@@ -349,9 +355,9 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         notifications.reconcileGrades(studentIds, grades?.verified.orEmpty(), grades?.deniedCourses.orEmpty())
         if (snapshot != before) {
             withContext(NonCancellable) {
-                app.dashboardCache.write(token, snapshot)
+                app.dashboardCache.write(snapshot)
                 mutableRun.value = run.value.copy(result = SavedUpdate(token, snapshot))
-                if (before.courses.any { it.id !in enrolled }) app.readerCache.retainCourses(enrolled)
+                if (before.courses.any { it.id !in enrolled }) app.readerCache.retainCourses(account.id, enrolled)
             }
         }
 
@@ -380,7 +386,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         withContext(NonCancellable) {
             if (result.statuses != snapshot.submissions) {
                 val saved = snapshot.copy(submissions = result.statuses)
-                app.dashboardCache.write(token, saved)
+                app.dashboardCache.write(saved)
                 mutableRun.value = run.value.copy(result = SavedUpdate(token, saved))
             }
             scheduleNextReminder(deadlines, result)

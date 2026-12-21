@@ -65,6 +65,7 @@ internal fun SceleScreen(
     onMarkInboxEntryRead: (String) -> Unit,
     onRefreshSubmission: (SubmissionTarget, String?) -> Unit,
     mutedCourseIds: Set<Long>,
+    notificationsActive: Boolean,
     onMuteCourse: (Long, Boolean) -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -98,6 +99,7 @@ internal fun SceleScreen(
                     onMarkInboxEntryRead = onMarkInboxEntryRead,
                     onRefreshSubmission = onRefreshSubmission,
                     mutedCourseIds = mutedCourseIds,
+                    notificationsActive = notificationsActive,
                     onMuteCourse = onMuteCourse,
                 )
             }

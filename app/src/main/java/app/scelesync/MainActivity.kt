@@ -34,7 +34,7 @@ class MainActivity : ComponentActivity() {
             val model = viewModel {
                 SceleViewModel(
                     services.client,
-                    services.sessions,
+                    services.sessionRepository,
                     services.dashboard,
                     services.courseContent,
                     services.updates,
@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
                             onMarkInboxEntryRead = model::markInboxEntryRead,
                             onRefreshSubmission = model::refreshSubmission,
                             mutedCourseIds = settings.mutedCourseIds,
+                            notificationsActive = settings.notificationsActive,
                             onMuteCourse = services.updates::setCourseMuted,
                         )
                     }

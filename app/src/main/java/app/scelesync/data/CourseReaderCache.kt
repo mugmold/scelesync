@@ -16,18 +16,18 @@ internal class CourseReaderCache(noBackupDirectory: File) {
     private val directory = File(noBackupDirectory, "scele-reader")
     private val lock = Mutex()
 
-    suspend fun read(token: String, request: CourseReadRequest): SavedCourseReading? = onDisk {
-        readEntry(token, request)
+    suspend fun read(accountId: Long, request: CourseReadRequest): SavedCourseReading? = onDisk {
+        readEntry(accountId, request)
     }
 
-    suspend fun readForDisplay(token: String, request: CourseReadRequest): SavedCourseReading? = onDisk {
-        val first = readEntry(token, request) ?: return@onDisk null
+    suspend fun readForDisplay(accountId: Long, request: CourseReadRequest): SavedCourseReading? = onDisk {
+        val first = readEntry(accountId, request) ?: return@onDisk null
         if (request !is CourseReadRequest.Forum || request.page != 0) return@onDisk first
         val firstPage = (first.reading as CourseReading.Forum).firstPageOnly()
         var combined = firstPage
         var page = 0
         while (combined.hasMore) {
-            val next = readEntry(token, request.copy(page = page + 1))?.reading as? CourseReading.Forum ?: break
+            val next = readEntry(accountId, request.copy(page = page + 1))?.reading as? CourseReading.Forum ?: break
             val appended = combined.append(next)
             if (appended.partial) break
             combined = appended
@@ -36,11 +36,11 @@ internal class CourseReaderCache(noBackupDirectory: File) {
         first.copy(reading = combined, firstForumPage = firstPage, lastForumPage = page)
     }
 
-    private suspend fun readEntry(token: String, request: CourseReadRequest): SavedCourseReading? {
+    private suspend fun readEntry(accountId: Long, request: CourseReadRequest): SavedCourseReading? {
         return try {
-            val raw = location(request).read() ?: return null
+            val raw = location(accountId, request).read() ?: return null
             val value = JSONObject(raw.decodeToString())
-            if (value.optString("session") != fingerprint(token)) return null
+            if (value.optLong("accountId") != accountId) return null
 
             val reading = value.toReading(request)
             if (request is CourseReadRequest.Forum && request.forumId != null &&
@@ -56,47 +56,45 @@ internal class CourseReaderCache(noBackupDirectory: File) {
     }
 
     suspend fun write(
-        token: String,
+        accountId: Long,
         request: CourseReadRequest,
         content: CourseReading,
         canSave: () -> Boolean,
     ): Boolean = onDisk {
         if (!canSave()) return@onDisk false
         if (request is CourseReadRequest.Forum && request.page == 0 && content is CourseReading.Forum) {
-            val previous = readEntry(token, request)?.reading as? CourseReading.Forum
+            val previous = readEntry(accountId, request)?.reading as? CourseReading.Forum
             if (previous == null || !previous.sameFirstPageOrder(content) || previous.hasMore != content.hasMore) {
-                clearForumPages(request)
+                clearForumPages(accountId, request)
             }
         }
-        val value = content.toJson().put("session", fingerprint(token)).put("savedAt", Instant.now().epochSecond)
-        location(request).write(value.toString().encodeToByteArray())
+        val value = content.toJson().put("accountId", accountId).put("savedAt", Instant.now().epochSecond)
+        location(accountId, request).write(value.toString().encodeToByteArray())
         true
     } == true
 
-    suspend fun forget(request: CourseReadRequest) {
+    suspend fun forget(accountId: Long, request: CourseReadRequest) {
         if (request is CourseReadRequest.Forum) {
-            prune { course, module -> course != request.courseId || module != request.moduleId }
+            prune(accountId) { course, module -> course != request.courseId || module != request.moduleId }
         } else {
-            onDisk { location(request).clear() }
+            onDisk { location(accountId, request).clear() }
         }
     }
 
-    private suspend fun clearForumPages(request: CourseReadRequest.Forum) {
+    private suspend fun clearForumPages(accountId: Long, request: CourseReadRequest.Forum) {
         val prefix = "${request.courseId}-${request.moduleId}-forum-page-"
-        directory.listFiles().orEmpty().filter { it.name.startsWith(prefix) }
+        accountDirectory(accountId).listFiles().orEmpty().filter { it.name.startsWith(prefix) }
             .forEach { EncryptedFile(it).clear() }
     }
 
-    suspend fun retainCourses(enrolled: Set<Long>) = prune { course, _ -> course in enrolled }
+    suspend fun retainCourses(accountId: Long, enrolled: Set<Long>) = prune(accountId) { course, _ -> course in enrolled }
 
-    suspend fun retainActivities(courseId: Long, readable: Set<Long>) {
-        prune { course, module -> course != courseId || module in readable }
+    suspend fun retainActivities(accountId: Long, courseId: Long, readable: Set<Long>) {
+        prune(accountId) { course, module -> course != courseId || module in readable }
     }
 
-    suspend fun clear() = prune { _, _ -> false }
-
-    private suspend fun prune(keep: (Long, Long) -> Boolean) = onDisk {
-        directory.listFiles().orEmpty().forEach { file ->
+    private suspend fun prune(accountId: Long, keep: (Long, Long) -> Boolean) = onDisk {
+        accountDirectory(accountId).listFiles().orEmpty().forEach { file ->
             val parts = file.name.split('-', limit = 3)
             val course = parts.getOrNull(0)?.toLongOrNull() ?: return@forEach
             val module = parts.getOrNull(1)?.toLongOrNull() ?: return@forEach
@@ -104,13 +102,13 @@ internal class CourseReaderCache(noBackupDirectory: File) {
         }
     }
 
-    private fun location(request: CourseReadRequest): EncryptedFile {
+    private fun location(accountId: Long, request: CourseReadRequest): EncryptedFile {
         val suffix = when (request) {
             is CourseReadRequest.Forum -> if (request.page == 0) "forum" else "forum-page-${request.page}"
             is CourseReadRequest.Thread -> "thread-${request.discussionId}"
             is CourseReadRequest.Page -> "page"
         }
-        return EncryptedFile(File(directory, "${request.courseId}-${request.moduleId}-$suffix"))
+        return EncryptedFile(File(accountDirectory(accountId), "${request.courseId}-${request.moduleId}-$suffix"))
     }
 
     private suspend fun <T> onDisk(action: suspend () -> T): T? = withContext(Dispatchers.IO) {
@@ -121,6 +119,32 @@ internal class CourseReaderCache(noBackupDirectory: File) {
                 null
             } catch (_: JSONException) {
                 null
+            }
+        }
+    }
+
+    private fun accountDirectory(accountId: Long) = File(directory, "account-$accountId")
+
+    suspend fun migrateLegacy(accountId: Long, token: String) {
+        val session = fingerprint(token)
+        onDisk {
+            for (source in directory.listFiles().orEmpty()) {
+                if (!source.isFile || source.name.substringBefore('-').toLongOrNull() == null) continue
+                try {
+                    val original = EncryptedFile(source)
+                    val value = original.read()?.let { JSONObject(it.decodeToString()) } ?: continue
+                    if (value.optString("session") != session) continue
+                    val destination = EncryptedFile(File(accountDirectory(accountId), source.name))
+                    if (destination.read() == null) {
+                        value.remove("session")
+                        destination.write(value.put("accountId", accountId).toString().encodeToByteArray())
+                    }
+                    original.clear()
+                } catch (_: LocalStorageException) {
+                    // keep the legacy item if its migration could not finish
+                } catch (_: JSONException) {
+                    // unreadable legacy data is not copied
+                }
             }
         }
     }

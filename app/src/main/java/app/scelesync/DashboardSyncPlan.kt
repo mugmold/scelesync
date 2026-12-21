@@ -6,7 +6,6 @@ internal data class DashboardSyncPlan(
     val refreshDeadlines: Boolean,
     val refreshAnnouncements: Boolean,
     val refreshOtherLists: Boolean,
-    val canMarkDashboardSynced: Boolean,
 ) {
     val hasWork get() = refreshDeadlines || refreshAnnouncements
 }
@@ -22,6 +21,5 @@ internal fun dashboardSyncPlan(
         refreshDeadlines = force || deadlinesDue,
         refreshAnnouncements = global && (force || announcementsDue),
         refreshOtherLists = global && force,
-        canMarkDashboardSynced = global,
     )
 }

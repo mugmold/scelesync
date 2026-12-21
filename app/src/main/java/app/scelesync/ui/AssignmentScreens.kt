@@ -174,7 +174,7 @@ internal fun SyncHeader(
         SyncButton(
             syncing = state.isSyncing && state.detailRefresh == null,
             enabled = !state.isSyncing,
-            marksCompletion = state.busy || state.backgroundSync || state.checkingUpdates || state.loadingMoreAnnouncements,
+            marksCompletion = state.busy || state.backgroundSync,
             needsRetry = needsRetry,
             retryHintAt = state.retryHintAt,
             onRefresh = onRefresh,

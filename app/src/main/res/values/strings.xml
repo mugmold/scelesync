@@ -40,8 +40,8 @@
     <string name="assignments">Assignments</string>
     <string name="fetching_deadlines">Syncing deadlines…</string>
     <string name="fetching_courses">Syncing courses…</string>
-    <string name="dashboard_synced_at">Dashboard synced %1$s</string>
-    <string name="dashboard_synced_just_now">Dashboard synced just now</string>
+    <string name="dashboard_synced_at">All lists last synced %1$s</string>
+    <string name="dashboard_synced_just_now">All lists synced just now</string>
     <string name="course_contents_synced_at">Course contents synced %1$s</string>
     <string name="grades_refresh_failed_cached">Couldn’t refresh grades. Showing grades saved on this device.</string>
     <string name="grades_refresh_failed">Couldn’t load grades. Check your connection and try again.</string>
@@ -64,11 +64,13 @@
     <string name="agenda_refresh_failed_cached">Couldn’t refresh the calendar. Showing saved activity dates.</string>
     <string name="agenda_refresh_failed">Couldn’t load the calendar. Check your connection and try again.</string>
     <string name="agenda_has_activities">Has activities</string>
-    <string name="agenda_browsing_limit">The agenda covers one year before and after today.</string>
+    <string name="agenda_browsing_limit">You can only browse up to a year back or ahead.</string>
     <string name="agenda_today_label">Today, %1$s</string>
     <string name="notification_settings">Notification settings</string>
-    <string name="mute_course">Mute course notifications</string>
-    <string name="unmute_course">Unmute course notifications</string>
+    <string name="course_notifications">Course notifications</string>
+    <string name="course_notifications_muted">Muted</string>
+    <string name="course_notifications_on">On</string>
+    <string name="course_notifications_unavailable">On for this course. Notifications are off in settings.</string>
     <string name="search_all_courses">Search all courses</string>
     <string name="clear_search">Clear search</string>
     <plurals name="search_coverage">
@@ -204,7 +206,7 @@
     <string name="courses_taking">Courses I am taking</string>
     <string name="courses_teaching">Courses I am teaching</string>
     <string name="notification_inbox_unread">Inbox, unread notifications</string>
-    <string name="notification_unread">Unread</string>
+    <string name="notification_new">New</string>
     <string name="inbox_empty">No notifications in the last 30 days.</string>
     <string name="submission_submitted">Submitted</string>
     <string name="submission_pending">Not submitted</string>

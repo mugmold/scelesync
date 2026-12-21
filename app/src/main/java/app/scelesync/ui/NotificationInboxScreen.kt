@@ -22,11 +22,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -38,10 +41,22 @@ import app.scelesync.updates.withinInboxRetention
 
 @Composable
 internal fun NotificationInboxScreen(
-    entries: List<InboxEntry>, onBack: () -> Unit, onOpen: (UpdateDestination) -> Unit, onOpenSettings: () -> Unit,
+    entries: List<InboxEntry>,
+    onBack: () -> Unit,
+    onOpen: (UpdateDestination) -> Unit,
+    onOpenSettings: () -> Unit,
+    onReadInbox: () -> Unit,
 ) {
     val now = LocalDisplayNow.current
     val visible = remember(entries, now) { entries.withinInboxRetention(now) }
+    val unreadIds = remember(visible) { visible.filter(InboxEntry::unread).mapTo(HashSet(), InboxEntry::id) }
+    var newThisVisit by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(unreadIds) {
+        if (unreadIds.isNotEmpty()) {
+            newThisVisit = newThisVisit + unreadIds
+            onReadInbox()
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(8.dp),
@@ -63,21 +78,24 @@ internal fun NotificationInboxScreen(
             }
             if (visible.isEmpty()) {
                 item {
-                    FeaturePanel(Modifier.fillMaxWidth()) {
-                        Icon(painterResource(R.drawable.ic_inbox), null, tint = MaterialTheme.colorScheme.primary)
-                        Text(stringResource(R.string.inbox_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    Text(
+                        stringResource(R.string.inbox_empty),
+                        Modifier.padding(vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
             items(visible, key = InboxEntry::id) { entry ->
-                val unreadLabel = stringResource(R.string.notification_unread)
+                val isNew = entry.unread || entry.id in newThisVisit
+                val newLabel = stringResource(R.string.notification_new)
                 Surface(
                     onClick = { onOpen(entry.message.destination.copy(inboxEntryId = entry.id)) },
                     shape = MaterialTheme.shapes.medium,
-                    color = if (entry.unread) MaterialTheme.colorScheme.surfaceContainerHigh
+                    color = if (isNew) MaterialTheme.colorScheme.surfaceContainerHigh
                     else MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth().semantics {
-                        if (entry.unread) stateDescription = unreadLabel
+                        if (isNew) stateDescription = newLabel
                     },
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -85,13 +103,13 @@ internal fun NotificationInboxScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (entry.unread) {
+                            if (isNew) {
                                 Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.error, CircleShape))
                             }
                             Text(
                                 entry.message.title,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = if (entry.unread) FontWeight.SemiBold else null,
+                                fontWeight = if (isNew) FontWeight.SemiBold else null,
                             )
                         }
                         Text(entry.message.body, style = MaterialTheme.typography.bodyMedium)

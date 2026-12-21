@@ -34,6 +34,15 @@ class DashboardSnapshotCodecTest {
     )
 
     @Test
+    fun accountCacheIsReadableAfterLoginAndRejectsAnotherAccount() {
+        val payload = DashboardSnapshotCodec.encodeAccount(saved)
+
+        assertEquals(saved.copy(news = saved.news.firstPageOnly()), DashboardSnapshotCodec.decodeAccount(saved.account.id, payload))
+        assertNull(DashboardSnapshotCodec.decodeAccount(saved.account.id + 1, payload))
+        assertNull(DashboardSnapshotCodec.decode("new-session", payload))
+    }
+
+    @Test
     fun reopensTheFirstAnnouncementPageAndKeepsOtherOfflineContent() {
         val loaded = decode(savedJson())
 
@@ -41,6 +50,19 @@ class DashboardSnapshotCodecTest {
         assertEquals(listOf(latest), loaded.news.items)
         assertEquals(1, loaded.news.nextPage)
         assertNull(DashboardSnapshotCodec.decode("another-session", savedJson().toString().encodeToByteArray()))
+    }
+
+    @Test
+    fun legacySyncTimestampDoesNotClaimAllListsWereChecked() {
+        val legacy = savedJson().apply {
+            remove("allListsSyncedAt")
+            put("dashboardSyncedAt", timestamp.epochSecond)
+        }
+        val loaded = decode(legacy)
+
+        assertNull(loaded.dashboardSyncedAt)
+        assertEquals(timestamp, loaded.syncedAt)
+        assertEquals(timestamp, loaded.announcementsSyncedAt)
     }
 
     @Test

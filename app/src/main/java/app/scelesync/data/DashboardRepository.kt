@@ -4,11 +4,9 @@ internal class DashboardRepository(
     private val client: SceleClient,
     private val cache: DashboardCache,
 ) {
-    suspend fun restore(token: String) = cache.read(token)
+    suspend fun restore(session: StoredSession) = cache.read(session)
 
-    suspend fun save(token: String, snapshot: DashboardSnapshot) = cache.write(token, snapshot)
-
-    suspend fun clear() = cache.clear()
+    suspend fun save(snapshot: DashboardSnapshot) = cache.write(snapshot)
 
     suspend fun refreshCourses(token: String, previous: DashboardSnapshot): DashboardSnapshot {
         val account = previous.account.id

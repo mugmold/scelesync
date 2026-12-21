@@ -27,21 +27,34 @@ internal data class DashboardSnapshot(
     val submissions: Map<SubmissionTarget, SubmissionCheck> = emptyMap(),
 )
 
-internal class DashboardCache(noBackupDirectory: File) {
-    private val file = EncryptedFile(File(noBackupDirectory, "scele-dashboard"))
+internal class DashboardCache(private val noBackupDirectory: File) {
+    private val legacy = EncryptedFile(File(noBackupDirectory, "scele-dashboard"))
 
-    suspend fun read(token: String): DashboardSnapshot? = withContext(Dispatchers.IO) {
-        file.read()?.let { DashboardSnapshotCodec.decode(token, it) }
+    suspend fun read(session: StoredSession): DashboardSnapshot? = withContext(Dispatchers.IO) {
+        val id = session.accountId
+        if (id != null) {
+            accountFile(id).read()?.let { bytes ->
+                DashboardSnapshotCodec.decodeAccount(id, bytes)?.let { return@withContext it }
+            }
+        }
+        legacy.read()?.let { DashboardSnapshotCodec.decode(session.token, it) }
+            ?.takeIf { id == null || it.account.id == id }
     }
 
-    suspend fun write(token: String, snapshot: DashboardSnapshot): Unit = withContext(Dispatchers.IO) {
-        file.write(DashboardSnapshotCodec.encode(token, snapshot))
+    suspend fun write(snapshot: DashboardSnapshot): Unit = withContext(Dispatchers.IO) {
+        val id = snapshot.account.id
+        accountFile(id).write(DashboardSnapshotCodec.encodeAccount(snapshot))
     }
 
-    suspend fun clear() = file.clear()
+    private fun accountFile(id: Long) = EncryptedFile(File(noBackupDirectory, "scele-dashboard-$id"))
 }
 
 internal object DashboardSnapshotCodec {
+    fun encodeAccount(snapshot: DashboardSnapshot): ByteArray = encode("scele-account:${snapshot.account.id}", snapshot)
+
+    fun decodeAccount(id: Long, bytes: ByteArray): DashboardSnapshot? =
+        decode("scele-account:$id", bytes)?.takeIf { it.account.id == id }
+
     fun encode(token: String, snapshot: DashboardSnapshot): ByteArray {
         val json = JSONObject()
             .put("version", 1)
@@ -51,7 +64,7 @@ internal object DashboardSnapshotCodec {
             .put("syncedAt", snapshot.syncedAt?.epochSecond)
             .put("partial", snapshot.partial)
             .put("announcementsSyncedAt", snapshot.announcementsSyncedAt?.epochSecond)
-            .put("dashboardSyncedAt", snapshot.dashboardSyncedAt?.epochSecond)
+            .put("allListsSyncedAt", snapshot.dashboardSyncedAt?.epochSecond)
             .put("courses", JSONArray().apply {
                 snapshot.courses.forEach { course ->
                     put(JSONObject().put("id", course.id).put("title", course.title).put("code", course.code)
@@ -128,7 +141,7 @@ internal object DashboardSnapshotCodec {
             partial = optBoolean("partial") || !workComplete,
             news = news ?: AnnouncementArchive(),
             announcementsSyncedAt = if (news != null) readSection { epoch("announcementsSyncedAt") } else null,
-            dashboardSyncedAt = if (workComplete && news != null) readSection { epoch("dashboardSyncedAt") } else null,
+            dashboardSyncedAt = if (workComplete && news != null) readSection { epoch("allListsSyncedAt") } else null,
             courseOutlines = outlines.orEmpty(),
             calendarSchedules = if (outlines != null) calendar.orEmpty() else emptyList(),
             gradeOverview = readSection { optJSONObject("gradeOverview")?.toGradeOverview() },

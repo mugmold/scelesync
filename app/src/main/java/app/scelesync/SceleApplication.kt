@@ -9,6 +9,7 @@ import app.scelesync.data.DashboardCache
 import app.scelesync.data.DashboardRepository
 import app.scelesync.data.PreviewImageCache
 import app.scelesync.data.SceleClient
+import app.scelesync.data.SceleSessionRepository
 import app.scelesync.data.ServerCooldownStore
 import app.scelesync.data.SessionStore
 import app.scelesync.updates.BackgroundUpdates
@@ -31,5 +32,6 @@ class SceleApplication : Application() {
     internal val dashboard by lazy { DashboardRepository(client, dashboardCache) }
     internal val readerCache by lazy { CourseReaderCache(noBackupFilesDir) }
     internal val courseContent by lazy { CourseContentRepository(client, readerCache, PreviewImageCache(noBackupFilesDir)) }
+    internal val sessionRepository by lazy { SceleSessionRepository(client, sessions, dashboard, courseContent) }
     internal val updates by lazy { BackgroundUpdates(this) }
 }

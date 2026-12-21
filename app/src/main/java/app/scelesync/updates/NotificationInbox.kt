@@ -28,22 +28,31 @@ internal fun List<InboxEntry>.withinInboxRetention(now: Instant): List<InboxEntr
 internal fun List<InboxEntry>.readEntry(id: String): List<InboxEntry> =
     map { if (it.id == id && it.unread) it.copy(unread = false) else it }
 
-internal class NotificationInbox(directory: File) {
-    private val file = EncryptedFile(File(directory, "scele-notification-inbox"))
+internal fun List<InboxEntry>.readAllEntries(): List<InboxEntry> =
+    if (none(InboxEntry::unread)) this else map { if (it.unread) it.copy(unread = false) else it }
+
+internal class NotificationInbox(private val directory: File) {
+    private val legacy = EncryptedFile(File(directory, "scele-notification-inbox"))
     private val entries = MutableStateFlow<List<InboxEntry>>(emptyList())
     val history = entries.asStateFlow()
     private var owner: Long? = null
     private val lock = Mutex()
 
-    suspend fun load(accountId: Long, now: Instant = Instant.now()) = lock.withLock { loadLocked(accountId, now) }
+    suspend fun load(
+        accountId: Long,
+        markAllRead: Boolean = false,
+        isCurrentAccount: () -> Boolean = { true },
+    ) = lock.withLock {
+        if (isCurrentAccount()) loadLocked(accountId, Instant.now(), markAllRead)
+    }
 
-    private suspend fun loadLocked(accountId: Long, now: Instant) {
-        if (owner != accountId) {
-            entries.value = read(accountId)
-            owner = accountId
-        }
-        val kept = entries.value.withinInboxRetention(now)
-        if (kept != entries.value) write(accountId, kept)
+    private suspend fun loadLocked(accountId: Long, now: Instant, markAllRead: Boolean = false) {
+        val current = if (owner == accountId) entries.value else read(accountId)
+        val kept = current.withinInboxRetention(now)
+        val updated = if (markAllRead) kept.readAllEntries() else kept
+        if (updated != current) write(accountId, updated)
+        entries.value = updated
+        owner = accountId
     }
 
     suspend fun append(accountId: Long, entry: InboxEntry) = lock.withLock {
@@ -59,14 +68,20 @@ internal class NotificationInbox(directory: File) {
         if (updated != current) write(accountId, updated)
     }
 
-    suspend fun clear() = lock.withLock {
+    suspend fun reset() = lock.withLock {
         owner = null
         entries.value = emptyList()
-        file.clear()
     }
 
     private suspend fun read(accountId: Long): List<InboxEntry> = try {
-        val root = file.read()?.let { JSONObject(it.decodeToString()) }
+        val file = accountFile(accountId)
+        val content = file.read() ?: legacy.read()?.takeIf {
+            JSONObject(it.decodeToString()).optLong("accountId") == accountId
+        }?.also { bytes ->
+            file.write(bytes)
+            legacy.clear()
+        }
+        val root = content?.let { JSONObject(it.decodeToString()) }
         val items = root?.takeIf { it.optLong("accountId") == accountId }?.getJSONArray("entries")
         items?.let { rows -> List(rows.length()) { index -> rows.getJSONObject(index).inboxEntry() } }.orEmpty()
     } catch (_: JSONException) {
@@ -75,9 +90,11 @@ internal class NotificationInbox(directory: File) {
 
     private suspend fun write(accountId: Long, items: List<InboxEntry>) {
         val content = JSONObject().put("accountId", accountId).put("entries", JSONArray(items.map { it.toJson() }))
-        file.write(content.toString().encodeToByteArray())
+        accountFile(accountId).write(content.toString().encodeToByteArray())
         entries.value = items
     }
+
+    private fun accountFile(id: Long) = EncryptedFile(File(directory, "scele-notification-inbox-$id"))
 }
 
 internal fun InboxEntry.toJson() = JSONObject()

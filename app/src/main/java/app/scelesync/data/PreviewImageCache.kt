@@ -42,35 +42,35 @@ internal class PreviewImageCache(noBackupDirectory: File) {
     private val directory = File(noBackupDirectory, "scele-preview-images")
     private val lock = Mutex()
 
-    suspend fun read(token: String, url: String): CachedPreviewImage? = onDisk {
-        val file = fileFor(token, url)
-        val content = EncryptedFile(file).read() ?: return@onDisk null
+    suspend fun read(accountId: Long, token: String, url: String): CachedPreviewImage? = onDisk {
+        val file = fileFor(accountScope(accountId), url)
+        val stored = EncryptedFile(file)
+        val legacy = EncryptedFile(fileFor(token, url))
+        val content = stored.read() ?: legacy.read()?.also { bytes ->
+            stored.write(bytes)
+            legacy.clear()
+        } ?: return@onDisk null
         CachedPreviewImage.decode(content).also { file.setLastModified(System.currentTimeMillis()) }
     }
 
-    suspend fun write(token: String, url: String, image: PreviewImage, isCurrent: () -> Boolean) = onDisk {
+    suspend fun write(accountId: Long, url: String, image: PreviewImage, isCurrent: () -> Boolean) = onDisk {
         if (!isCurrent()) return@onDisk
-        val file = fileFor(token, url)
+        val file = fileFor(accountScope(accountId), url)
         EncryptedFile(file).write(CachedPreviewImage(image, Instant.now()).encode())
         trim()
     }
 
-    suspend fun forget(token: String, url: String) = onDisk {
+    suspend fun forget(accountId: Long, token: String, url: String) = onDisk {
+        EncryptedFile(fileFor(accountScope(accountId), url)).clear()
         EncryptedFile(fileFor(token, url)).clear()
-    }
-
-    suspend fun clear() = onDisk {
-        directory.listFiles().orEmpty()
-            .map { File(directory, it.name.removeSuffix(".new").removeSuffix(".bak")) }
-            .filter { it.extension == "image" }
-            .distinct()
-            .forEach { EncryptedFile(it).clear() }
     }
 
     private fun fileFor(token: String, url: String): File {
         val digest = MessageDigest.getInstance("SHA-256").digest("$token\n$url".encodeToByteArray())
         return File(directory, Base64.getUrlEncoder().withoutPadding().encodeToString(digest) + ".image")
     }
+
+    private fun accountScope(accountId: Long) = "scele-account:$accountId"
 
     private fun entries(): List<File> = directory.listFiles { file -> file.isFile && file.extension == "image" }
         ?.toList().orEmpty()

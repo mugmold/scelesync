@@ -1,5 +1,7 @@
 package app.scelesync.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +48,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -98,6 +102,8 @@ internal fun CourseContentsScreen(
     submissionErrors: Set<SubmissionTarget>,
     currentTime: Instant,
     muted: Boolean,
+    notificationsActive: Boolean,
+    onOpenSettings: () -> Unit,
     onMute: (Boolean) -> Unit,
     refreshAction: @Composable () -> Unit,
     modifier: Modifier = Modifier,
@@ -140,9 +146,9 @@ internal fun CourseContentsScreen(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (!course.isTeaching) {
-                        TextButton(onClick = { onMute(!muted) }) {
-                            Icon(Icons.Default.Notifications, contentDescription = null)
-                            Text(stringResource(if (muted) R.string.unmute_course else R.string.mute_course), Modifier.padding(start = 8.dp))
+                        CourseNotificationToggle(muted, notificationsActive, onMute)
+                        if (!muted && !notificationsActive) {
+                            TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.notification_settings)) }
                         }
                     }
                 }
@@ -223,6 +229,39 @@ internal fun CourseContentsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CourseNotificationToggle(muted: Boolean, notificationsActive: Boolean, onMute: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val receivingUpdates = !muted && notificationsActive
+    val status = when {
+        muted -> R.string.course_notifications_muted
+        receivingUpdates -> R.string.course_notifications_on
+        else -> R.string.course_notifications_unavailable
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = if (receivingUpdates) colors.primaryContainer else colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, if (receivingUpdates) colors.primary.copy(alpha = 0.5f) else colors.outlineVariant),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().toggleable(value = !muted, role = Role.Switch) { onMute(!it) }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Notifications, contentDescription = null,
+                tint = if (receivingUpdates) colors.primary else colors.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.course_notifications), style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(status),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            Switch(checked = !muted, onCheckedChange = null)
         }
     }
 }

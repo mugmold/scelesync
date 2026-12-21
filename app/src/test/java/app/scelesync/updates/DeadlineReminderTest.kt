@@ -116,6 +116,18 @@ class DeadlineReminderTest {
     }
 
     @Test
+    fun openingTheInboxMarksEveryEntryReadAndPreservesHistory() {
+        val message = InboxMessage("Deadline reminder", "Lab", UpdateDestination(deadline.key, null))
+        val older = InboxEntry("old", due.minusSeconds(1), message, unread = false)
+        val newer = InboxEntry("new", due, message)
+
+        val updated = listOf(newer, older).readAllEntries()
+
+        assertEquals(listOf(newer.copy(unread = false), older), updated)
+        assertTrue(updated.none(InboxEntry::unread))
+    }
+
+    @Test
     fun verifiedDeadlineMovesAndRemovalsDismissOnlyStaleReminders() {
         val now = due.minus(Duration.ofHours(3))
         val quiz = deadline.copy(key = "activity-4", module = "quiz")
