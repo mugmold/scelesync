@@ -1,12 +1,8 @@
 package app.scelesync.updates
 
 import app.scelesync.data.Deadline
-import app.scelesync.data.DashboardSnapshot
 import app.scelesync.data.SubmissionCheck
 import app.scelesync.data.SubmissionStatus
-import app.scelesync.data.courseDeadlines
-import app.scelesync.data.submissionTarget
-import app.scelesync.data.withSubmissionExtension
 import java.time.Duration
 import java.time.Instant
 
@@ -42,10 +38,6 @@ internal data class ReminderDelivery(
 )
 
 internal data class ReminderDates(val dueAt: Instant, val opensAt: Instant?)
-
-internal fun DashboardSnapshot.reminderDeadlines(): List<Deadline> =
-    courseDeadlines(courses, assignments, calendarSchedules, courseOutlines)
-        .map { it.withSubmissionExtension(submissions[it.submissionTarget]) }
 
 internal fun verifiedReminderDates(
     previous: List<Deadline>,

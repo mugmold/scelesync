@@ -13,6 +13,7 @@ import app.scelesync.data.SceleSessionRepository
 import app.scelesync.data.ServerCooldownStore
 import app.scelesync.data.SessionStore
 import app.scelesync.updates.BackgroundUpdates
+import app.scelesync.widget.refreshDeadlineWidgets
 import java.io.File
 
 class SceleApplication : Application() {
@@ -27,8 +28,8 @@ class SceleApplication : Application() {
             cooldownStore = ServerCooldownStore(File(noBackupFilesDir, "scele-server-cooldown")),
         )
     }
-    internal val sessions by lazy { SessionStore(noBackupFilesDir) }
-    internal val dashboardCache by lazy { DashboardCache(noBackupFilesDir) }
+    internal val sessions by lazy { SessionStore(noBackupFilesDir) { refreshDeadlineWidgets(this) } }
+    internal val dashboardCache by lazy { DashboardCache(noBackupFilesDir) { refreshDeadlineWidgets(this) } }
     internal val dashboard by lazy { DashboardRepository(client, dashboardCache) }
     internal val readerCache by lazy { CourseReaderCache(noBackupFilesDir) }
     internal val courseContent by lazy { CourseContentRepository(client, readerCache, PreviewImageCache(noBackupFilesDir)) }

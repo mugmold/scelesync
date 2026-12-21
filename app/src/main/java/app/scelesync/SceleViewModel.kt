@@ -8,6 +8,7 @@ import app.scelesync.data.CourseReadRequest
 import app.scelesync.data.CourseReading
 import app.scelesync.data.DashboardRepository
 import app.scelesync.data.DashboardSnapshot
+import app.scelesync.data.deadlinesWithExtensions
 import app.scelesync.data.LocalStorageException
 import app.scelesync.data.PreviewImage
 import app.scelesync.data.SceleClient
@@ -28,7 +29,6 @@ import app.scelesync.data.takingCourses
 import app.scelesync.data.withDeadlines
 import app.scelesync.updates.BackgroundUpdates
 import app.scelesync.updates.ReminderDates
-import app.scelesync.updates.reminderDeadlines
 import java.time.Instant
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineStart
@@ -193,7 +193,7 @@ internal class SceleViewModel(
                 if (deadlineKey != null) {
                     val previousExtension = latest.submissions[target]?.extensionDue
                     val deadline = if (previousExtension == check.extensionDue) null
-                    else updated.toSnapshot(active.account).reminderDeadlines().firstOrNull { it.key == deadlineKey }
+                    else updated.toSnapshot(active.account).deadlinesWithExtensions().firstOrNull { it.key == deadlineKey }
                     updates.reconcileSubmission(deadlineKey, check, deadline?.let { ReminderDates(it.dueAt, it.opensAt) })
                 }
                 mutableState.value = saveUpdatedSnapshot(active, latest, updated)

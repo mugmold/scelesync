@@ -27,7 +27,7 @@ internal data class DashboardSnapshot(
     val submissions: Map<SubmissionTarget, SubmissionCheck> = emptyMap(),
 )
 
-internal class DashboardCache(private val noBackupDirectory: File) {
+internal class DashboardCache(private val noBackupDirectory: File, private val onChange: () -> Unit = {}) {
     private val legacy = EncryptedFile(File(noBackupDirectory, "scele-dashboard"))
 
     suspend fun read(session: StoredSession): DashboardSnapshot? = withContext(Dispatchers.IO) {
@@ -44,6 +44,7 @@ internal class DashboardCache(private val noBackupDirectory: File) {
     suspend fun write(snapshot: DashboardSnapshot): Unit = withContext(Dispatchers.IO) {
         val id = snapshot.account.id
         accountFile(id).write(DashboardSnapshotCodec.encodeAccount(snapshot))
+        onChange()
     }
 
     private fun accountFile(id: Long) = EncryptedFile(File(noBackupDirectory, "scele-dashboard-$id"))

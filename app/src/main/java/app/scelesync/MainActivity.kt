@@ -15,6 +15,8 @@ import app.scelesync.ui.ProvideDeviceTimeZone
 import app.scelesync.ui.SceleScreen
 import app.scelesync.ui.SceleTheme
 import app.scelesync.updates.UpdateDestination
+import app.scelesync.widget.isDeadlineWidgetAction
+import app.scelesync.widget.widgetDestination
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
@@ -44,10 +46,13 @@ class MainActivity : ComponentActivity() {
             val pendingUpdate by updateIntent.collectAsStateWithLifecycle()
             val settings by services.updates.settings.collectAsStateWithLifecycle()
             val history by services.updates.history.collectAsStateWithLifecycle()
-            val destination = pendingUpdate?.let { UpdateDestination.from(it, settings.generation) }
+            val signedIn = state as? SceleUiState.SignedIn
+            val destination = pendingUpdate?.let {
+                UpdateDestination.from(it, settings.generation) ?: it.widgetDestination(signedIn?.accountId)
+            }
             SceleTheme {
                 ProvideDeviceTimeZone {
-                    NotificationSettings(services.updates, state is SceleUiState.SignedIn) { openSettings ->
+                    NotificationSettings(services.updates, signedIn, { model.refresh(true) }) { openSettings ->
                         SceleScreen(
                             state = state,
                             onSignIn = model::signIn,
@@ -97,7 +102,7 @@ class MainActivity : ComponentActivity() {
 
     private fun readUpdateIntent(intent: Intent?) {
         val generation = services.updates.settings.value.generation
-        updateIntent.value = intent?.takeIf { UpdateDestination.from(it, generation) != null }
+        updateIntent.value = intent?.takeIf { it.isDeadlineWidgetAction() || UpdateDestination.from(it, generation) != null }
     }
 
     private companion object {

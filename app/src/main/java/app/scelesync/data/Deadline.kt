@@ -81,6 +81,10 @@ internal fun courseDeadlines(
     return work + calendar
 }
 
+internal fun DashboardSnapshot.deadlinesWithExtensions(): List<Deadline> =
+    courseDeadlines(courses, assignments, calendarSchedules, courseOutlines)
+        .map { it.withSubmissionExtension(submissions[it.submissionTarget]) }
+
 internal fun CalendarSchedule.toJson(): JSONObject = JSONObject()
     .put("id", id).put("course", courseId).put("instance", instanceId).put("module", module)
     .put("title", title).put("due", dueAt?.epochSecond).put("updated", updatedAt?.epochSecond)

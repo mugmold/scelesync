@@ -6,6 +6,7 @@ import app.scelesync.SceleApplication
 import app.scelesync.data.Course
 import app.scelesync.data.CourseGradeReport
 import app.scelesync.data.DashboardSnapshot
+import app.scelesync.data.deadlinesWithExtensions
 import app.scelesync.data.Deadline
 import app.scelesync.data.DeadlineSyncResult
 import app.scelesync.data.LocalStorageException
@@ -24,6 +25,7 @@ import app.scelesync.data.takingCourses
 import app.scelesync.data.withCourses
 import app.scelesync.data.withDeadlines
 import app.scelesync.data.withSubmissionExtension
+import app.scelesync.widget.refreshDeadlineWidgets
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -205,7 +207,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         verified: Set<DeadlineScope>,
     ) {
         notifications.reconcileReminders {
-            verifiedReminderDates(before.reminderDeadlines(), after.reminderDeadlines(), enrolled, verified)
+            verifiedReminderDates(before.deadlinesWithExtensions(), after.deadlinesWithExtensions(), enrolled, verified)
         }
     }
 
@@ -253,6 +255,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
                     preferences.edit { putString(EXPIRED_GENERATION, generation) }
                     notifications.clear()
                     mutableRun.value = run.value.copy(sessionExpired = true)
+                    refreshDeadlineWidgets(app)
                 }
                 true
             } else {

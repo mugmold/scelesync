@@ -14,13 +14,22 @@ import org.json.JSONObject
 
 internal data class InboxMessage(val title: String, val body: String, val destination: UpdateDestination)
 
+internal enum class InboxCategory { Deadlines, Reminders, Grades }
+
 internal data class InboxEntry(
     val id: String,
     val postedAt: Instant,
     val message: InboxMessage,
     val reminder: ReminderDelivery? = null,
     val unread: Boolean = true,
-)
+) {
+    val category: InboxCategory
+        get() = when {
+            reminder != null -> InboxCategory.Reminders
+            message.destination.courseId != null -> InboxCategory.Grades
+            else -> InboxCategory.Deadlines
+        }
+}
 
 internal fun List<InboxEntry>.withinInboxRetention(now: Instant): List<InboxEntry> =
     filter { it.postedAt > now.minus(Duration.ofDays(30)) }

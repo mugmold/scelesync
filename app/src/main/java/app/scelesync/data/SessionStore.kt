@@ -4,7 +4,7 @@ import java.io.File
 
 internal data class StoredSession(val token: String, val accountId: Long?)
 
-internal class SessionStore(noBackupDirectory: File) {
+internal class SessionStore(noBackupDirectory: File, private val onChange: () -> Unit = {}) {
     private val file = EncryptedFile(File(noBackupDirectory, "scele-session"))
 
     suspend fun read(): StoredSession? = file.read()?.decodeToString()?.let { value ->
@@ -13,7 +13,13 @@ internal class SessionStore(noBackupDirectory: File) {
         else StoredSession(value.substring(separator + 1), value.substring(0, separator).toLongOrNull())
     }
 
-    suspend fun write(token: String, accountId: Long) = file.write("$accountId\n$token".encodeToByteArray())
+    suspend fun write(token: String, accountId: Long) {
+        file.write("$accountId\n$token".encodeToByteArray())
+        onChange()
+    }
 
-    suspend fun clear() = file.clear()
+    suspend fun clear() {
+        file.clear()
+        onChange()
+    }
 }

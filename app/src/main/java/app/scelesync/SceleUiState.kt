@@ -50,6 +50,7 @@ internal sealed interface SceleUiState {
         val gradeErrors: Map<Long?, Int> = emptyMap(),
         val submissions: Map<SubmissionTarget, SubmissionCheck> = emptyMap(),
         val submissionErrors: Set<SubmissionTarget> = emptySet(),
+        val accountId: Long? = null,
     ) : SceleUiState {
         val isSyncing get() = hasForegroundSync || checkingUpdates
         val hasForegroundSync get() = busy || backgroundSync || checkingSubmission || loadingMoreAnnouncements
@@ -76,6 +77,7 @@ internal fun SceleUiState.SignedIn.toSnapshot(account: Account) = DashboardSnaps
 
 internal fun DashboardSnapshot.toSignedIn(checkingUpdates: Boolean) = SceleUiState.SignedIn(
     accountName = account.name,
+    accountId = account.id,
     courses = courses,
     assignments = assignments,
     syncedAt = syncedAt,

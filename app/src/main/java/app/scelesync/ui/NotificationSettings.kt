@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.scelesync.R
+import app.scelesync.SceleUiState
 import app.scelesync.updates.BackgroundUpdates
 import app.scelesync.updates.DiscussionReminderWindows
 import app.scelesync.updates.ReminderWindow
@@ -50,7 +51,8 @@ import app.scelesync.updates.ReminderWindow
 @Composable
 internal fun NotificationSettings(
     updates: BackgroundUpdates,
-    signedIn: Boolean,
+    signedIn: SceleUiState.SignedIn?,
+    onSync: () -> Unit,
     content: @Composable (onOpenSettings: () -> Unit) -> Unit,
 ) {
     var showingSettings by rememberSaveable { mutableStateOf(false) }
@@ -62,8 +64,8 @@ internal fun NotificationSettings(
     }
 
     val notificationsActive = settings.notificationsActive
-    LaunchedEffect(signedIn, notificationsActive) {
-        if (signedIn) {
+    LaunchedEffect(signedIn != null, notificationsActive) {
+        if (signedIn != null) {
             if (updates.consumeStartupPrompt()) showingPrompt = true
             if (notificationsActive) showingPrompt = false
         } else {
@@ -74,7 +76,7 @@ internal fun NotificationSettings(
 
     content { showingSettings = true }
 
-    if (signedIn && showingPrompt && !notificationsActive) {
+    if (signedIn != null && showingPrompt && !notificationsActive) {
         AlertDialog(
             onDismissRequest = { showingPrompt = false },
             title = { Text(stringResource(R.string.notification_prompt_title)) },
@@ -94,7 +96,7 @@ internal fun NotificationSettings(
         )
     }
 
-    if (signedIn && showingSettings) {
+    if (signedIn != null && showingSettings) {
         ModalBottomSheet(
             onDismissRequest = { showingSettings = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -106,6 +108,7 @@ internal fun NotificationSettings(
                     Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    SyncStatusCard(signedIn, settings, onSync)
                     SettingSwitch(
                         title = R.string.enable_update_notifications,
                         hint = R.string.enable_update_notifications_hint,
