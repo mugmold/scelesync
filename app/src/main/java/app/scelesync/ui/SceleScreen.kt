@@ -40,7 +40,10 @@ import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.PreviewImageLoader
+import app.scelesync.data.SubmissionTarget
+import app.scelesync.updates.InboxEntry
 import app.scelesync.updates.UpdateDestination
+import java.time.Instant
 
 @Composable
 internal fun SceleScreen(
@@ -58,6 +61,10 @@ internal fun SceleScreen(
     onOpenSettings: () -> Unit,
     updateDestination: UpdateDestination?,
     onUpdateOpened: () -> Unit,
+    inbox: List<InboxEntry>,
+    onReadInbox: () -> Unit,
+    onMarkInboxEntryRead: (String) -> Unit,
+    onRefreshSubmission: (SubmissionTarget, String?, Instant?) -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
@@ -83,6 +90,10 @@ internal fun SceleScreen(
                     onOpenSettings = onOpenSettings,
                     updateDestination = updateDestination,
                     onUpdateOpened = onUpdateOpened,
+                    inbox = inbox,
+                    onReadInbox = onReadInbox,
+                    onMarkInboxEntryRead = onMarkInboxEntryRead,
+                    onRefreshSubmission = onRefreshSubmission,
                 )
             }
         }

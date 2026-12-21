@@ -40,6 +40,14 @@ internal sealed interface SceleUpdate {
         val kind: GradeChange = GradeChange.NEW,
         val previousScore: String? = null,
     ) : SceleUpdate
+
+    data class DeadlineReminder(
+        val delivery: ReminderDelivery,
+        override val title: String,
+        val courseTitle: String,
+        val module: String,
+        val confirmedPending: Boolean,
+    ) : SceleUpdate
 }
 
 internal enum class GradeChange { NEW, CHANGED, HIDDEN }
@@ -65,7 +73,7 @@ internal enum class DeadlineSource { ASSIGNMENT, QUIZ, CALENDAR }
 
 internal data class DeadlineScope(val courseId: Long, val source: DeadlineSource)
 
-private val Deadline.scope: DeadlineScope
+internal val Deadline.scope: DeadlineScope
     get() = DeadlineScope(course.id, when (module) {
         "assign" -> DeadlineSource.ASSIGNMENT
         "quiz" -> DeadlineSource.QUIZ
@@ -75,10 +83,12 @@ private val Deadline.scope: DeadlineScope
 internal data class UpdateBaseline(
     val deadlines: Map<DeadlineScope, Map<String, DeadlineStamp>> = emptyMap(),
     val grades: Map<Long, Map<Long, GradeStamp>> = emptyMap(),
+    val verifiedDeadlinesAt: Map<DeadlineScope, Instant> = emptyMap(),
 ) {
     fun retainCourses(ids: Set<Long>) = copy(
         deadlines = deadlines.filterKeys { it.courseId in ids },
         grades = grades.filterKeys(ids::contains),
+        verifiedDeadlinesAt = verifiedDeadlinesAt.filterKeys { it.courseId in ids },
     )
 
     fun removedDeadlineKeysFrom(previous: UpdateBaseline): Set<String> {
@@ -102,9 +112,10 @@ internal data class UpdateBaseline(
         items: List<Deadline>,
         verified: Set<DeadlineScope>,
         now: Instant = Instant.now(),
-    ): Pair<UpdateBaseline, List<SceleUpdate>> {
+        verifiedAt: Instant = now,
+    ): Pair<UpdateBaseline, List<SceleUpdate.DeadlineChanged>> {
         val byScope = items.groupBy { it.scope }
-        val changes = mutableListOf<SceleUpdate>()
+        val changes = mutableListOf<SceleUpdate.DeadlineChanged>()
         val refreshed = verified.associateWith { scope ->
             val previous = deadlines[scope]
             byScope[scope].orEmpty().associate { entry ->
@@ -116,7 +127,10 @@ internal data class UpdateBaseline(
                 entry.key to stamp
             }
         }
-        return copy(deadlines = deadlines + refreshed) to changes
+        return copy(
+            deadlines = deadlines + refreshed,
+            verifiedDeadlinesAt = verifiedDeadlinesAt + verified.associateWith { verifiedAt },
+        ) to changes
     }
 
     private fun deadlineChange(
@@ -153,7 +167,9 @@ internal data class UpdateBaseline(
         courseId: Long,
         courseTitle: String,
         report: CourseGradeReport,
-    ): Pair<UpdateBaseline, List<SceleUpdate>> {
+    ): Pair<UpdateBaseline, List<SceleUpdate.GradeChanged>> {
+        // keep the last classified grades so an unavailable category table cannot expose component scores
+        if (!report.hasCategoryMetadata) return this to emptyList()
         val course = courseTitle.notificationText()
         val (current, mainCategories) = report.gradeSelection()
         val previous = grades[courseId]
@@ -199,11 +215,13 @@ internal class UpdateBaselineStore(directory: File) {
             val json = JSONObject(bytes.decodeToString())
             if (json.getString("generation") != generation) return@withContext UpdateBaseline()
             val scopes = json.optJSONArray("deadlineScopes")
+            val verifiedAt = mutableMapOf<DeadlineScope, Instant>()
             val deadlines = buildMap {
                 for (index in 0 until (scopes?.length() ?: 0)) {
                     val row = scopes?.optJSONObject(index) ?: continue
                     val source = DeadlineSource.entries.firstOrNull { it.name == row.optString("source") } ?: continue
                     val scope = DeadlineScope(row.getLong("courseId"), source)
+                    if (!row.isNull("verifiedAt")) verifiedAt[scope] = Instant.ofEpochSecond(row.getLong("verifiedAt"))
                     val entries = row.getJSONObject("items")
                     put(scope, entries.keys().asSequence().associateWith { key ->
                         val entry = entries.getJSONObject(key)
@@ -216,7 +234,7 @@ internal class UpdateBaselineStore(directory: File) {
                 }
             }
             val grades = json.getJSONObject("grades")
-            UpdateBaseline(deadlines, grades.keys().asSequence().associate { key ->
+            val gradeStamps = grades.keys().asSequence().associate { key ->
                 val scores = grades.getJSONObject(key)
                 key.toLong() to buildMap {
                     for (id in scores.keys()) {
@@ -235,7 +253,8 @@ internal class UpdateBaselineStore(directory: File) {
                         put(id.toLong(), item)
                     }
                 }
-            })
+            }
+            UpdateBaseline(deadlines, gradeStamps, verifiedAt)
         } catch (_: LocalStorageException) {
             UpdateBaseline()
         } catch (_: JSONException) {
@@ -253,6 +272,7 @@ internal class UpdateBaselineStore(directory: File) {
                 }
             })
             JSONObject().put("courseId", scope.courseId).put("source", scope.source.name).put("items", items)
+                .put("verifiedAt", baseline.verifiedDeadlinesAt[scope]?.epochSecond)
         }
         val grades = baseline.grades.mapKeys { it.key.toString() }.mapValues { (_, scores) ->
             JSONObject(scores.mapKeys { it.key.toString() }.mapValues { (_, grade) ->

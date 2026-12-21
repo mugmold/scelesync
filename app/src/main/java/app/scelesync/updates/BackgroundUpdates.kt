@@ -2,29 +2,31 @@ package app.scelesync.updates
 
 import android.content.Context
 import androidx.core.content.edit
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.WorkerParameters
-import androidx.work.workDataOf
 import app.scelesync.SceleApplication
+import app.scelesync.data.Course
 import app.scelesync.data.CourseGradeReport
 import app.scelesync.data.DashboardSnapshot
+import app.scelesync.data.Deadline
+import app.scelesync.data.DeadlineSyncResult
 import app.scelesync.data.LocalStorageException
 import app.scelesync.data.SceleException
 import app.scelesync.data.SceleFailure
+import app.scelesync.data.SubmissionCheck
+import app.scelesync.data.SubmissionStatus
+import app.scelesync.data.canTrackPersonalWork
 import app.scelesync.data.courseDeadlines
 import app.scelesync.data.isFresh
+import app.scelesync.data.refreshCourseAccess
 import app.scelesync.data.stopsFurtherSync
+import app.scelesync.data.submissionTarget
 import app.scelesync.data.syncDeadlines
+import app.scelesync.data.takingCourses
 import app.scelesync.data.withCourses
+import app.scelesync.data.withDeadlines
+import app.scelesync.data.withSubmissionExtension
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +38,8 @@ internal data class UpdateSettings(
     val generation: String?,
     val showGradeValues: Boolean,
     val systemAllowed: Boolean,
+    val reminders: Boolean,
+    val reminderWindows: Set<ReminderWindow>,
 ) {
     val enabled get() = generation != null
 }
@@ -44,12 +48,19 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
     private val preferences = app.getSharedPreferences("scele-update-settings", Context.MODE_PRIVATE)
     private val notifications = UpdateNotifications(app)
     private val baselineStore = UpdateBaselineStore(app.noBackupFilesDir)
-    private val scheduler by lazy { WorkManager.getInstance(app) }
+    private val inbox = NotificationInbox(app.noBackupFilesDir)
+    private val reminderScanner = DeadlineReminderScanner(app.client, notifications::clearReminder)
+    val history = inbox.history
+    private val scheduler = UpdateWorkScheduler(app)
     private val mutableSettings = MutableStateFlow(
         UpdateSettings(
             generation = preferences.getString(GENERATION, null),
             showGradeValues = preferences.getBoolean(SHOW_GRADES, false),
             systemAllowed = notifications.allowed(),
+            reminders = preferences.getBoolean(DEADLINE_REMINDERS, true),
+            reminderWindows = preferences.getStringSet(REMINDER_WINDOWS, null)?.let { saved ->
+                ReminderWindow.entries.filterTo(linkedSetOf()) { it.name in saved }
+            } ?: DefaultReminderWindows,
         )
     )
     val settings = mutableSettings.asStateFlow()
@@ -104,7 +115,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         }
         mutableSettings.value = settings.value.copy(generation = generation, systemAllowed = notifications.allowed())
         if (enable) schedule() else {
-            scheduler.cancelUniqueWork(UPDATE_WORK)
+            scheduler.cancelAll()
             notifications.clear()
         }
     }
@@ -114,6 +125,62 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         preferences.edit { putBoolean(SHOW_GRADES, show) }
         mutableSettings.value = settings.value.copy(showGradeValues = show)
         if (!show) notifications.clearGrades()
+    }
+
+    fun setReminders(enabled: Boolean) {
+        if (enabled == settings.value.reminders) return
+        preferences.edit { putBoolean(DEADLINE_REMINDERS, enabled) }
+        mutableSettings.value = settings.value.copy(reminders = enabled)
+        if (enabled) enqueueReminderCheck(Instant.now()) else {
+            scheduler.cancelReminders()
+            notifications.clearReminders()
+        }
+    }
+
+    fun setReminderWindow(window: ReminderWindow, enabled: Boolean) {
+        val current = settings.value.reminderWindows
+        val selected = if (enabled) current + window else current - window
+        if (selected == current) return
+        preferences.edit { putStringSet(REMINDER_WINDOWS, selected.mapTo(hashSetOf()) { it.name }) }
+        mutableSettings.value = settings.value.copy(reminderWindows = selected)
+        scheduler.cancelReminders()
+        enqueueReminderCheck(Instant.now())
+    }
+
+    suspend fun loadInbox(accountId: Long) = inbox.load(accountId)
+
+    suspend fun markInboxEntryRead(accountId: Long, id: String, isCurrentAccount: () -> Boolean) =
+        inbox.markRead(accountId, id, isCurrentAccount)
+
+    fun reconcileSubmission(key: String, check: SubmissionCheck, dates: ReminderDates? = null) {
+        if (check.status == SubmissionStatus.SUBMITTED) {
+            notifications.clearReminder(key)
+        } else if (dates != null) {
+            notifications.reconcileReminders { mapOf(key to dates) }
+        }
+    }
+
+    fun reconcileForegroundReminders(before: DashboardSnapshot, after: DashboardSnapshot, work: DeadlineSyncResult) {
+        if (!settings.value.enabled || !settings.value.reminders) return
+        val enrolled = after.courses.takingCourses.mapTo(HashSet()) { it.id }
+        reconcileReminderSchedules(before, after, enrolled, work.verifiedScopes(enrolled))
+    }
+
+    fun reconcileCourseReminderAccess(before: DashboardSnapshot, after: DashboardSnapshot, courseId: Long) {
+        if (!settings.value.enabled || !settings.value.reminders) return
+        val verified = DeadlineSource.entries.mapTo(HashSet()) { DeadlineScope(courseId, it) }
+        reconcileReminderSchedules(before, after, after.courses.takingCourses.mapTo(HashSet()) { it.id }, verified)
+    }
+
+    private fun reconcileReminderSchedules(
+        before: DashboardSnapshot,
+        after: DashboardSnapshot,
+        enrolled: Set<Long>,
+        verified: Set<DeadlineScope>,
+    ) {
+        notifications.reconcileReminders {
+            verifiedReminderDates(before.reminderDeadlines(), after.reminderDeadlines(), enrolled, verified)
+        }
     }
 
     fun reconcileGradeNotifications(courseId: Long, report: CourseGradeReport?) {
@@ -130,28 +197,28 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         val generation = settings.value.generation ?: return
         if (!canRun(generation)) return
 
-        val work = PeriodicWorkRequestBuilder<SceleUpdatesWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-            .setInputData(workDataOf(GENERATION to generation))
-            .build()
-        scheduler.enqueueUniquePeriodicWork(UPDATE_WORK, ExistingPeriodicWorkPolicy.KEEP, work)
+        scheduler.scheduleSync(generation)
     }
 
     suspend fun clearAccount() {
         setEnabled(false)
         setShowGradeValues(false)
+        setReminders(true)
+        preferences.edit { remove(REMINDER_WINDOWS) }
+        mutableSettings.value = settings.value.copy(reminderWindows = DefaultReminderWindows)
         mutableRun.value = Run()
         baselineStore.clear()
+        inbox.clear()
     }
 
-    suspend fun sync(generation: String): Boolean = withContext(Dispatchers.Main.immediate) {
+    suspend fun sync(generation: String, remindersOnly: Boolean = false): Boolean = withContext(Dispatchers.Main.immediate) {
         if (!canRun(generation)) return@withContext true
+        if (remindersOnly && !settings.value.reminders) return@withContext true
         if (!snapshotLock.tryLock()) return@withContext false
 
         mutableRun.value = run.value.copy(running = true)
         try {
-            syncSnapshot(generation)
+            syncSnapshot(generation, remindersOnly)
         } catch (error: SceleException) {
             if (error.failure == SceleFailure.SESSION_EXPIRED) {
                 if (settings.value.generation == generation) {
@@ -180,127 +247,83 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         if (!canRun(generation)) throw UpdatesPaused()
     }
 
-    private suspend fun syncSnapshot(generation: String): Boolean {
+    private suspend fun syncSnapshot(generation: String, remindersOnly: Boolean): Boolean {
         val token = app.sessions.read() ?: return true
         val saved = try {
             app.dashboardCache.read(token)
         } catch (_: LocalStorageException) {
             null
         }
+        if (remindersOnly) return saved?.let { syncCachedReminders(token, generation, it) } ?: true
         val client = app.client
         requireEnabled(generation)
         val account = saved?.account ?: client.account(token)
+        inbox.load(account.id)
         val before = saved ?: DashboardSnapshot(account, emptyList(), emptyList(), null, partial = false)
         val now = Instant.now()
-        val workFresh = before.syncedAt.isFresh(now) && !before.partial
+        val cachedWork = before.syncedAt.isFresh(now) && !before.partial
         requireEnabled(generation)
-        val courses = if (workFresh) before.courses else client.courses(token, account.id)
+        val roster = if (cachedWork) before.courses else client.courses(token, account.id)
+        val courses = client.refreshCourseAccess(token, account.id, roster, before.courses, now) {
+            requireEnabled(generation)
+        }
         var snapshot = before.withCourses(courses)
         val enrolled = courses.mapTo(HashSet()) { it.id }
+        val students = courses.takingCourses
+        val studentIds = students.mapTo(HashSet(), Course::id)
+        val eligible = students.filter(Course::canTrackPersonalWork).mapTo(HashSet(), Course::id)
+        val workFresh = cachedWork && studentIds == before.courses.takingCourses.mapTo(HashSet(), Course::id)
         val previousBaseline = baselineStore.read(generation)
-        var baseline = previousBaseline.retainCourses(enrolled)
+        var baseline = previousBaseline.retainCourses(studentIds)
         val changes = mutableListOf<SceleUpdate>()
         var retry = false
         var blocked = false
-        var assignmentCourses = enrolled.takeIf { workFresh }.orEmpty()
-        var quizCourses = assignmentCourses
-        var calendarCourses = assignmentCourses
 
-        if (!workFresh) {
+        val verified = if (workFresh) {
+            verifiedDeadlineScopes(studentIds, studentIds, studentIds)
+        } else {
             val work = client.syncDeadlines(
-                token, courses, snapshot.assignments, snapshot.calendarSchedules,
+                token, students, snapshot.assignments, snapshot.calendarSchedules,
                 checkActive = { requireEnabled(generation) },
             )
-            snapshot = snapshot.copy(
-                assignments = work.assignments,
-                calendarSchedules = work.calendar,
-                syncedAt = if (work.partial) snapshot.syncedAt else Instant.now(),
-                partial = work.partial,
-            )
-            assignmentCourses = work.assignmentCourses
-            quizCourses = work.quizCourses
-            if (work.calendarVerified) calendarCourses = enrolled
+            snapshot = snapshot.withDeadlines(work)
             retry = work.partial
             blocked = work.error?.failure.stopsFurtherSync()
+            work.verifiedScopes(studentIds)
         }
-        val verified = buildSet {
-            assignmentCourses.forEach { add(DeadlineScope(it, DeadlineSource.ASSIGNMENT)) }
-            quizCourses.forEach { add(DeadlineScope(it, DeadlineSource.QUIZ)) }
-            calendarCourses.forEach { add(DeadlineScope(it, DeadlineSource.CALENDAR)) }
-        }
-        if (verified.isNotEmpty()) {
+        if (settings.value.reminders) reconcileReminderSchedules(before, snapshot, studentIds, verified)
+        val verifiedForUpdates = verified.filterTo(HashSet()) { it.courseId in eligible }
+        if (verifiedForUpdates.isNotEmpty()) {
             val deadlines = courseDeadlines(courses, snapshot.assignments, snapshot.calendarSchedules, snapshot.courseOutlines)
-            val (updated, found) = baseline.checkDeadlines(deadlines, verified)
+                .filter { it.scope in verifiedForUpdates }
+            val (updated, found) = baseline.checkDeadlines(
+                deadlines, verifiedForUpdates, verifiedAt = snapshot.syncedAt.takeIf { workFresh } ?: Instant.now(),
+            )
             baseline = updated
             changes += found
+            if (settings.value.reminders && !blocked) {
+                val reminders = scanReminders(
+                    token, generation, snapshot, deadlines,
+                    changedKeys = found.mapTo(HashSet(), SceleUpdate.DeadlineChanged::key),
+                )
+                snapshot = snapshot.copy(submissions = reminders.statuses)
+                retry = retry || reminders.retry
+                blocked = reminders.retry
+                scheduleNextReminder(deadlines, reminders)
+            }
         }
 
-        val reports = snapshot.gradeReports.toMutableMap()
-        val verifiedGrades = mutableMapOf<Long, Map<Long, String>>()
-        val deniedGradeCourses = mutableSetOf<Long>()
-        if (!blocked) {
-            for (course in courses) {
-                requireEnabled(generation)
-                val previous = reports[course.id]
-                val report = try {
-                    if (previous != null && previous.syncedAt.isFresh(now)) {
-                        previous
-                    } else {
-                        client.gradeReport(token, account.id, course.id, includeCategories = false)
-                    }
-                } catch (error: SceleException) {
-                    when (error.failure) {
-                        SceleFailure.SESSION_EXPIRED -> throw error
-                        SceleFailure.ACCESS_DENIED -> {
-                            reports.remove(course.id)
-                            deniedGradeCourses += course.id
-                            baseline = baseline.copy(grades = baseline.grades - course.id)
-                        }
-                        else -> {
-                            retry = true
-                            if (error.failure.stopsFurtherSync()) {
-                                blocked = true
-                                break
-                            }
-                        }
-                    }
-                    continue
-                }
-                val withCategories = if (!report.hasCategoryMetadata && previous?.hasCategoryMetadata == true &&
-                    previous.items.map { it.categoryId to it.categoryInstanceId } ==
-                    report.items.map { it.categoryId to it.categoryInstanceId }
-                ) {
-                    report.copy(categories = previous.categories, hasCategoryMetadata = true)
-                } else if (!report.hasCategoryMetadata) {
-                    requireEnabled(generation)
-                    client.loadGradeCategories(token, account.id, course.id, report)
-                } else {
-                    report
-                }
-                reports[course.id] = withCategories
-                verifiedGrades[course.id] = withCategories.publishedGradeValues()
-                val (updated, found) = baseline.checkGrades(course.id, course.title, withCategories)
-                baseline = updated
-                changes += found
-            }
-        }
-        var overview = snapshot.gradeOverview
-        if (!blocked && !overview?.syncedAt.isFresh(now)) {
+        val grades = if (blocked) null else client.syncGrades(token, snapshot, baseline, now) {
             requireEnabled(generation)
-            try {
-                val fresh = client.gradeOverview(token, account.id)
-                overview = fresh.copy(totals = fresh.totals.filterKeys(enrolled::contains))
-            } catch (error: SceleException) {
-                when (error.failure) {
-                    SceleFailure.SESSION_EXPIRED -> throw error
-                    SceleFailure.ACCESS_DENIED -> overview = null
-                    else -> retry = true
-                }
-            }
         }
-        snapshot = snapshot.copy(gradeReports = reports, gradeOverview = overview)
+        if (grades != null) {
+            snapshot = grades.snapshot
+            baseline = grades.baseline
+            changes += grades.updates
+            retry = retry || grades.retry
+        }
         requireEnabled(generation)
-        notifications.reconcileGrades(enrolled, verifiedGrades, deniedGradeCourses)
+        notifications.reconcileGrades(studentIds, grades?.verified.orEmpty(), grades?.deniedCourses.orEmpty())
         if (snapshot != before) {
             withContext(NonCancellable) {
                 app.dashboardCache.write(token, snapshot)
@@ -314,38 +337,100 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             notifications.reconcileDeadlines(
                 baseline.removedDeadlineKeysFrom(previousBaseline), baseline.changedOpeningTimesFrom(previousBaseline),
             )
-            val showGradeValues = settings.value.showGradeValues
-            for (update in changes) {
-                if (!notifications.post(update, generation, showGradeValues)) throw UpdatesPaused()
-            }
+            deliver(account.id, generation, changes)
             if (baseline != previousBaseline) baselineStore.write(generation, baseline)
         }
         return !retry
     }
 
+    private suspend fun syncCachedReminders(token: String, generation: String, snapshot: DashboardSnapshot): Boolean {
+        val staleBefore = Instant.now().minus(Duration.ofMinutes(30))
+        val allFresh = !snapshot.partial && snapshot.syncedAt?.let { it >= staleBefore } == true
+        val baseline = if (allFresh) null else baselineStore.read(generation)
+        val courses = snapshot.courses.filter(Course::canTrackPersonalWork)
+        val deadlines = courseDeadlines(courses, snapshot.assignments, snapshot.calendarSchedules, snapshot.courseOutlines)
+            .filter { deadline -> allFresh || baseline?.verifiedDeadlinesAt?.get(deadline.scope)?.let { it >= staleBefore } == true }
+        if (deadlines.isEmpty()) return true
+        inbox.load(snapshot.account.id)
+        val result = scanReminders(token, generation, snapshot, deadlines)
+        requireEnabled(generation)
+        withContext(NonCancellable) {
+            if (result.statuses != snapshot.submissions) {
+                val saved = snapshot.copy(submissions = result.statuses)
+                app.dashboardCache.write(token, saved)
+                mutableRun.value = run.value.copy(result = SavedUpdate(token, saved))
+            }
+            scheduleNextReminder(deadlines, result)
+        }
+        return !result.retry
+    }
+
+    private suspend fun deliver(accountId: Long, generation: String, changes: List<SceleUpdate>) {
+        for (update in changes) {
+            requireEnabled(generation)
+            if (update is SceleUpdate.DeadlineReminder) {
+                val selected = reminderWindowsFor(update.module, settings.value.reminderWindows)
+                if (!settings.value.reminders || update.delivery.window !in selected || !update.delivery.isActive(Instant.now())) continue
+            }
+            val reminder = (update as? SceleUpdate.DeadlineReminder)?.delivery
+            val inboxId = UUID.randomUUID().toString()
+            val message = notifications.post(update, generation, settings.value.showGradeValues, inboxId) ?: throw UpdatesPaused()
+            val postedAt = Instant.now()
+            inbox.append(accountId, InboxEntry(inboxId, postedAt, message, reminder?.copy(postedAt = postedAt)))
+        }
+    }
+
+    private fun scheduleNextReminder(deadlines: List<Deadline>, scan: ReminderScan) {
+        val now = Instant.now()
+        if (scan.moreDue) enqueueReminderCheck(now.plusSeconds(60))
+        val next = deadlines.filter(Deadline::supportsReminder).mapNotNull { deadline ->
+            val windows = reminderWindowsFor(deadline.module, settings.value.reminderWindows)
+            deadline.withSubmissionExtension(scan.statuses[deadline.submissionTarget]).nextReminderAt(now, windows)
+        }.minOrNull() ?: return
+        if (next <= now.plus(Duration.ofMinutes(30))) enqueueReminderCheck(next)
+    }
+
+    private fun enqueueReminderCheck(at: Instant) {
+        val generation = settings.value.generation ?: return
+        if (!settings.value.reminders || !canRun(generation)) return
+        scheduler.scheduleReminder(generation, at)
+    }
+
+    private suspend fun scanReminders(
+        token: String,
+        generation: String,
+        snapshot: DashboardSnapshot,
+        deadlines: List<Deadline>,
+        changedKeys: Set<String> = emptySet(),
+    ): ReminderScan {
+        val previous = history.value.asReversed().mapNotNull(InboxEntry::reminder).associateBy(ReminderDelivery::deadlineKey)
+        val batch = ReminderBatch(deadlines, snapshot.submissions, previous, changedKeys)
+        return reminderScanner.scan(token, snapshot.account.id, batch, activeWindows = {
+            requireEnabled(generation)
+            settings.value.reminderWindows.takeIf { settings.value.reminders }
+        }) { update ->
+            withContext(NonCancellable) { deliver(snapshot.account.id, generation, listOf(update)) }
+        }
+    }
+
     private class UpdatesPaused : Exception()
 
     companion object {
-        const val GENERATION = "update_generation"
+        private const val GENERATION = "update_generation"
         private const val EXPIRED_GENERATION = "expired_generation"
         private const val PROMPT_DISMISSED = "notification_prompt_dismissed"
         private const val SHOW_GRADES = "show_grade_values"
-        private const val UPDATE_WORK = "scele-background-updates"
+        private const val DEADLINE_REMINDERS = "deadline_reminders"
+        private const val REMINDER_WINDOWS = "reminder_windows"
     }
 }
 
-class SceleUpdatesWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result {
-        val generation = inputData.getString(BackgroundUpdates.GENERATION) ?: return Result.success()
-        val app = applicationContext as SceleApplication
-        if (app.updates.sync(generation)) return Result.success()
-        val retry = shouldRetryBackgroundUpdate(runAttemptCount) { app.client.isCoolingDown() }
-        return if (retry) Result.retry() else Result.success()
-    }
-}
+private fun DeadlineSyncResult.verifiedScopes(enrolled: Set<Long>) =
+    verifiedDeadlineScopes(assignmentCourses, quizCourses, if (calendarVerified) enrolled else emptySet())
 
-internal suspend fun shouldRetryBackgroundUpdate(attempt: Int, isCoolingDown: suspend () -> Boolean): Boolean {
-    // retries at one and three minutes can both fall inside a five-minute server cooldown
-    val regularRetries = 2
-    return attempt < regularRetries || attempt == regularRetries && isCoolingDown()
-}
+private fun verifiedDeadlineScopes(assignments: Set<Long>, quizzes: Set<Long>, calendar: Set<Long>): Set<DeadlineScope> =
+    buildSet {
+        assignments.forEach { add(DeadlineScope(it, DeadlineSource.ASSIGNMENT)) }
+        quizzes.forEach { add(DeadlineScope(it, DeadlineSource.QUIZ)) }
+        calendar.forEach { add(DeadlineScope(it, DeadlineSource.CALENDAR)) }
+    }

@@ -52,6 +52,7 @@ internal fun SyncButton(
     retryHintAt: TimeMark?,
     onRefresh: () -> Unit,
     @StringRes refreshLabel: Int = R.string.refresh,
+    marksCompletion: Boolean = true,
 ) {
     val highlighted = needsRetry && retryHintAt != null
     var showRetryCaption by remember(highlighted, retryHintAt) {
@@ -63,13 +64,18 @@ internal fun SyncButton(
             showRetryCaption = false
         }
     }
-    var wasSyncing by remember { mutableStateOf(syncing) }
+    var pendingCompletion by remember { mutableStateOf(syncing && marksCompletion) }
     var showSuccess by remember { mutableStateOf(false) }
-    val syncJustSucceeded = !syncing && !needsRetry && (wasSyncing || showSuccess)
+    val syncJustSucceeded = !syncing && !needsRetry && (pendingCompletion || showSuccess)
 
-    LaunchedEffect(syncing, needsRetry) {
-        val completed = wasSyncing && !syncing && !needsRetry
-        wasSyncing = syncing
+    LaunchedEffect(syncing, needsRetry, marksCompletion) {
+        if (syncing) {
+            pendingCompletion = pendingCompletion || marksCompletion
+            showSuccess = false
+            return@LaunchedEffect
+        }
+        val completed = pendingCompletion && !needsRetry
+        pendingCompletion = false
         showSuccess = completed
         if (completed) {
             delay(SyncSuccessDurationMs)

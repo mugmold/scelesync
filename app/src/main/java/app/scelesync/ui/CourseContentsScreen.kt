@@ -53,6 +53,8 @@ import app.scelesync.data.CourseActivity
 import app.scelesync.data.CourseActivityDate
 import app.scelesync.data.CourseOutline
 import app.scelesync.data.PreviewImageLoader
+import app.scelesync.data.SubmissionCheck
+import java.time.Instant
 import app.scelesync.data.coursePageUrl
 import java.util.Locale
 import org.jsoup.nodes.Element
@@ -109,7 +111,7 @@ internal fun CourseContentsScreen(
         item(key = "controls") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 CourseHeading(course, onBack)
-                CourseNavigation(CourseMode.CONTENTS, onModeChange)
+                if (!course.isTeaching) CourseNavigation(CourseMode.CONTENTS, onModeChange)
                 if (types.isNotEmpty()) ActivityTypeFilter(types, excludedTypes, onExcludedTypesChange)
             }
         }
@@ -243,6 +245,9 @@ internal fun CourseContentDetail(
     loadPreviewImage: PreviewImageLoader,
     onBack: () -> Unit,
     activity: CourseActivity? = null,
+    submission: SubmissionCheck? = null,
+    showOpeningHistory: Boolean = false,
+    deadlineDue: Instant? = null,
 ) {
     val uriHandler = LocalUriHandler.current
     var linkFailed by rememberSaveable { mutableStateOf(false) }
@@ -274,7 +279,11 @@ internal fun CourseContentDetail(
             }
         }
         if (!activity?.dates.isNullOrEmpty()) {
-            item { ActivityScheduleDates(activity.dates) }
+            item { ActivityScheduleDates(activity.dates, showOpeningHistory) }
+        }
+        if (submission != null) item { SubmissionLabel(submission) }
+        if (showOpeningHistory && deadlineDue != null) {
+            item { if (deadlineDue <= rememberCurrentTime()) DeadlinePassedLabel() }
         }
         if (html.isNotBlank()) {
             item {
@@ -314,18 +323,21 @@ internal fun CourseContentDetail(
 }
 
 @Composable
-internal fun ActivityScheduleDates(dates: List<CourseActivityDate>) {
+internal fun ActivityScheduleDates(dates: List<CourseActivityDate>, showOpeningHistory: Boolean = false) {
     if (dates.isEmpty()) return
     val now = rememberCurrentTime()
     val visible = dates.filter { date ->
-        date.time > now || date.label.lowercase(Locale.ROOT) !in OpeningDateLabels
+        showOpeningHistory || date.time > now || date.label.lowercase(Locale.ROOT) !in OpeningDateLabels
     }.sortedBy { it.time }
     if (visible.isEmpty()) return
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         visible.forEach { date ->
+            val label = if (date.time <= now && date.label.lowercase(Locale.ROOT) in OpeningDateLabels) {
+                stringResource(R.string.schedule_opened)
+            } else date.label
             Text(
-                stringResource(R.string.activity_date, date.label, localDeadline(date.time)),
+                stringResource(R.string.activity_date, label, localDeadline(date.time)),
                 style = MaterialTheme.typography.bodyMedium,
             )
         }

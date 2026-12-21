@@ -39,7 +39,7 @@ internal fun courseDeadlines(
     events: List<CalendarSchedule>,
     outlines: Map<Long, CourseOutline>,
 ): List<Deadline> {
-    val byCourse = courses.associateBy(Course::id)
+    val byCourse = courses.takingCourses.associateBy(Course::id)
     val activities = outlines.mapValues { (_, outline) ->
         outline.sections.flatMap(CourseSection::activities).associateBy { it.type to it.instanceId }
     }

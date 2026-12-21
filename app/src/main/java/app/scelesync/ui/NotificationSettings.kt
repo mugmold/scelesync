@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -17,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -36,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.scelesync.R
 import app.scelesync.updates.BackgroundUpdates
+import app.scelesync.updates.ReminderWindow
 
 @Composable
 internal fun NotificationSettings(
@@ -119,6 +122,32 @@ internal fun NotificationSettings(
                         checked = settings.showGradeValues,
                         onCheckedChange = updates::setShowGradeValues,
                     )
+                    if (settings.enabled) {
+                        SettingSwitch(
+                            title = R.string.deadline_reminders,
+                            hint = R.string.deadline_reminders_hint,
+                            checked = settings.reminders,
+                            onCheckedChange = updates::setReminders,
+                        )
+                        if (settings.reminders) {
+                            Text(stringResource(R.string.reminder_times), style = MaterialTheme.typography.titleSmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ReminderWindow.entries.forEach { window ->
+                                    val selected = window in settings.reminderWindows
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { updates.setReminderWindow(window, !selected) },
+                                        label = { Text(window.reminderLabel()) },
+                                    )
+                                }
+                            }
+                            Text(
+                                stringResource(R.string.discussion_reminder_times),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -126,6 +155,13 @@ internal fun NotificationSettings(
             },
         )
     }
+}
+
+@Composable
+private fun ReminderWindow.reminderLabel(): String = when {
+    minutes % 1_440 == 0L -> stringResource(R.string.reminder_days, minutes / 1_440)
+    minutes % 60 == 0L -> stringResource(R.string.reminder_hours, minutes / 60)
+    else -> stringResource(R.string.reminder_minutes, minutes)
 }
 
 @Composable

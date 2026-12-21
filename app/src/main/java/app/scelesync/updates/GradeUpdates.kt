@@ -1,7 +1,16 @@
 package app.scelesync.updates
 
+import app.scelesync.data.Course
 import app.scelesync.data.CourseGradeReport
+import app.scelesync.data.DashboardSnapshot
 import app.scelesync.data.GradeItem
+import app.scelesync.data.SceleClient
+import app.scelesync.data.SceleException
+import app.scelesync.data.SceleFailure
+import app.scelesync.data.canTrackPersonalWork
+import app.scelesync.data.isFresh
+import app.scelesync.data.stopsFurtherSync
+import java.time.Instant
 
 internal data class GradeSelection(val items: Map<Long, GradeStamp>, val mainCategories: Set<Long>)
 
@@ -57,9 +66,107 @@ internal fun CourseGradeReport.gradeSelection(): GradeSelection {
     return GradeSelection(selected, mainCategories)
 }
 
-internal fun CourseGradeReport?.publishedGradeValues(): Map<Long, String> =
-    this?.gradeSelection()?.items.orEmpty().filterValues { it.eligible && it.score.isPublishedGrade() }
+internal fun CourseGradeReport?.publishedGradeValues(): Map<Long, String> {
+    if (this == null) return emptyMap()
+    if (!hasCategoryMetadata) {
+        // the verified scores can still revoke an active notification while grouping is unavailable
+        return items.mapNotNull { item ->
+            val score = item.grade.notificationText()
+            if (item.type != "course" && score.isPublishedGrade()) item.id to score else null
+        }.toMap()
+    }
+    return gradeSelection().items.filterValues { it.eligible && it.score.isPublishedGrade() }
         .mapValues { (_, stamp) -> stamp.score }
+}
 
 private fun String.matchesCategory(category: String?): Boolean =
     !category.isNullOrBlank() && notificationText().equals(category, ignoreCase = true)
+
+
+internal data class GradeSync(
+    val snapshot: DashboardSnapshot,
+    val baseline: UpdateBaseline,
+    val updates: List<SceleUpdate.GradeChanged>,
+    val verified: Map<Long, Map<Long, String>>,
+    val deniedCourses: Set<Long>,
+    val retry: Boolean,
+)
+
+internal suspend fun SceleClient.syncGrades(
+    token: String,
+    snapshot: DashboardSnapshot,
+    earlier: UpdateBaseline,
+    now: Instant,
+    checkActive: () -> Unit,
+): GradeSync {
+    val courses = snapshot.courses.filter(Course::canTrackPersonalWork)
+    val enrolled = courses.mapTo(HashSet(), Course::id)
+    var baseline = earlier
+    val changes = mutableListOf<SceleUpdate.GradeChanged>()
+    var blocked = false
+    var retry = false
+    val reports = snapshot.gradeReports.toMutableMap()
+    val verifiedGrades = mutableMapOf<Long, Map<Long, String>>()
+    val deniedGradeCourses = mutableSetOf<Long>()
+    for (course in courses) {
+        checkActive()
+        val previous = reports[course.id]
+        val report = try {
+            if (previous != null && previous.syncedAt.isFresh(now)) {
+                previous
+            } else {
+                gradeReport(token, snapshot.account.id, course.id, includeCategories = false)
+            }
+        } catch (error: SceleException) {
+            when (error.failure) {
+                SceleFailure.SESSION_EXPIRED -> throw error
+                SceleFailure.ACCESS_DENIED -> {
+                    reports.remove(course.id)
+                    deniedGradeCourses += course.id
+                    baseline = baseline.copy(grades = baseline.grades - course.id)
+                }
+                else -> {
+                    retry = true
+                    if (error.failure.stopsFurtherSync()) {
+                        blocked = true
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        val withCategories = if (!report.hasCategoryMetadata && previous?.hasCategoryMetadata == true &&
+            previous.items.map { it.categoryId to it.categoryInstanceId } ==
+            report.items.map { it.categoryId to it.categoryInstanceId }
+        ) {
+            report.copy(categories = previous.categories, hasCategoryMetadata = true)
+        } else if (!report.hasCategoryMetadata) {
+            checkActive()
+            loadGradeCategories(token, snapshot.account.id, course.id, report)
+        } else {
+            report
+        }
+        reports[course.id] = withCategories
+        verifiedGrades[course.id] = withCategories.publishedGradeValues()
+        val (updated, found) = baseline.checkGrades(course.id, course.title, withCategories)
+        baseline = updated
+        changes += found
+    }
+    var overview = snapshot.gradeOverview
+    if (courses.isNotEmpty() && !blocked && !overview?.syncedAt.isFresh(now)) {
+        checkActive()
+        try {
+            overview = gradeOverview(token, snapshot.account.id, enrolled)
+        } catch (error: SceleException) {
+            when (error.failure) {
+                SceleFailure.SESSION_EXPIRED -> throw error
+                SceleFailure.ACCESS_DENIED -> overview = null
+                else -> retry = true
+            }
+        }
+    }
+    return GradeSync(
+        snapshot.copy(gradeReports = reports, gradeOverview = overview),
+        baseline, changes, verifiedGrades, deniedGradeCourses, retry,
+    )
+}

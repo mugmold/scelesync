@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <style>
+    :root { color-scheme: dark; /* theme-colors */ }
+    body {
+      margin: 0;
+      color: var(--on-surface);
+      font: 1rem/1.6 system-ui, sans-serif;
+      overflow-wrap: anywhere;
+    }
+    body > :first-child { margin-top: 0; }
+    body > :last-child { margin-bottom: 0; }
+    h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.2em 0 0.45em; }
+    h1 { font-size: 1.5em; }
+    h2 { font-size: 1.32em; }
+    h3 { font-size: 1.15em; }
+    h4, h5, h6 { font-size: 1em; }
+    p, ul, ol, dl, pre, blockquote, figure, .table-scroll { margin: 0 0 0.9em; }
+    ul, ol { padding-inline-start: 1.5em; }
+    li + li { margin-top: 0.25em; }
+    li > p, li > ul, li > ol { margin: 0.35em 0; }
+    a { color: var(--primary); text-underline-offset: 0.15em; }
+    .preview-align-left { text-align: left; }
+    .preview-align-center { text-align: center; }
+    .preview-align-right { text-align: right; }
+    .preview-align-justify { text-align: justify; }
+    .preview-align-start { text-align: start; }
+    .preview-align-end { text-align: end; }
+    .preview-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 0.55em;
+      margin: 0 0 1.15em;
+    }
+    .preview-button {
+      display: block;
+      width: fit-content;
+      max-width: 100%;
+      box-sizing: border-box;
+      margin-inline: auto;
+      padding: 0.55em 0.8em;
+      border-radius: 8px;
+      color: var(--on-primary);
+      background: var(--primary);
+      text-align: center;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .preview-actions > .preview-button { min-inline-size: min(100%, 10em); margin: 0; }
+    strong, b { font-weight: 700; }
+    img { display: inline-block; max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }
+    p.preview-image-row { line-height: 0; margin-bottom: 0; }
+    figcaption, caption { color: var(--on-surface-variant); font-size: 0.9em; }
+    blockquote { padding: 0.2em 0.85em; border-inline-start: 3px solid var(--outline); }
+    blockquote > :last-child, td > :last-child, th > :last-child { margin-bottom: 0; }
+    pre, code, kbd, samp { font-family: ui-monospace, monospace; }
+    pre, code, kbd { background: var(--surface-container); border-radius: 6px; }
+    code, kbd { padding: 0.12em 0.28em; }
+    pre { padding: 0.8em; }
+    pre code { padding: 0; }
+    hr { border: 0; border-top: 1px solid var(--outline-variant); margin: 1em 0; }
+    pre, .table-scroll {
+      max-width: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+      overscroll-behavior-x: contain;
+    }
+    .table-scroll { touch-action: pan-x; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.94em; }
+    th, td { min-width: 5.5em; padding: 0.55em 0.65em; border: 1px solid var(--outline-variant); text-align: start; vertical-align: top; overflow-wrap: normal; }
+    th, tbody tr:nth-child(even) { background: var(--surface-container); }
+    .plain-text { white-space: pre-wrap; }
+  </style>
+</head>
+<body><!-- preview-body --></body>
+</html>

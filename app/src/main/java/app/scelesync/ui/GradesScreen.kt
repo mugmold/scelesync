@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.Course
+import app.scelesync.data.takingCourses
 import app.scelesync.data.GradeItem
 import app.scelesync.data.GradeReportRow
 import app.scelesync.data.rows
@@ -73,10 +74,11 @@ internal fun GradesScreen(
             item(key = "loading") { LoadingStatus(R.string.fetching_grades) }
         }
         if (course == null) {
-            if (!state.busy && error == null && state.courses.isEmpty()) {
+            val courses = state.courses.takingCourses
+            if (!state.busy && error == null && courses.isEmpty()) {
                 item(key = "empty") { Text(stringResource(R.string.no_courses)) }
             }
-            items(state.courses, key = Course::id) { enrolled ->
+            items(courses, key = Course::id) { enrolled ->
                 Surface(
                     onClick = { onOpenCourse(enrolled.id) },
                     shape = MaterialTheme.shapes.medium,

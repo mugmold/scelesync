@@ -24,6 +24,7 @@ internal data class DashboardSnapshot(
     val calendarSchedules: List<CalendarSchedule> = emptyList(),
     val gradeOverview: GradeOverview? = null,
     val gradeReports: Map<Long, CourseGradeReport> = emptyMap(),
+    val submissions: Map<SubmissionTarget, SubmissionCheck> = emptyMap(),
 )
 
 internal class DashboardCache(noBackupDirectory: File) {
@@ -53,7 +54,9 @@ internal object DashboardSnapshotCodec {
             .put("dashboardSyncedAt", snapshot.dashboardSyncedAt?.epochSecond)
             .put("courses", JSONArray().apply {
                 snapshot.courses.forEach { course ->
-                    put(JSONObject().put("id", course.id).put("title", course.title).put("code", course.code))
+                    put(JSONObject().put("id", course.id).put("title", course.title).put("code", course.code)
+                        .put("isTeaching", course.isTeaching).put("roleRefreshAt", course.roleRefreshAt?.epochSecond)
+                        .put("roleVerified", course.roleVerified))
                 }
             })
             .put("assignments", JSONArray().apply {
@@ -68,6 +71,12 @@ internal object DashboardSnapshotCodec {
             .put("gradeReports", JSONArray(snapshot.gradeReports.map { (courseId, report) ->
                 report.toJson().put("courseId", courseId)
             }))
+            .put("submissions", JSONArray(snapshot.submissions.map { (target, check) ->
+                JSONObject().put("course", target.courseId).put("module", target.module).put("instance", target.instanceId)
+                    .put("status", check.status.name).put("checkedAt", check.checkedAt.epochSecond)
+                    .put("canRemind", check.canRemind).put("extensionDue", check.extensionDue?.epochSecond)
+                    .put("verified", check.verified)
+            }))
         return json.toString().encodeToByteArray()
     }
 
@@ -78,7 +87,12 @@ internal object DashboardSnapshotCodec {
     private fun JSONObject.toSnapshot(token: String): DashboardSnapshot? {
         if (optInt("version") != 1 || optString("session") != fingerprint(token)) return null
         val courses = getJSONArray("courses").objects().map {
-            Course(it.getLong("id"), it.getString("title"), it.getString("code"))
+            val teaching = it.optBoolean("isTeaching")
+            val roleRefresh = if (it.has("roleVerified") || teaching) it.epoch("roleRefreshAt") else null
+            Course(
+                it.getLong("id"), it.getString("title"), it.getString("code"), teaching,
+                roleRefresh, it.optBoolean("roleVerified", teaching),
+            )
         }
         val courseIndex = courses.associateBy(Course::id)
         val outlines = readSection {
@@ -126,6 +140,19 @@ internal object DashboardSnapshotCodec {
                     readSection { row.toCourseGradeReport() }?.let { put(id, it) }
                 }
             },
+            submissions = readSection {
+                optionalArray("submissions").objects().mapNotNull { row ->
+                    val course = row.getLong("course")
+                    if (course !in courseIndex) return@mapNotNull null
+                    val status = SubmissionStatus.entries.firstOrNull { it.name == row.optString("status") }
+                        ?: return@mapNotNull null
+                    SubmissionTarget(course, row.getString("module"), row.getLong("instance")) to SubmissionCheck(
+                        status, Instant.ofEpochSecond(row.getLong("checkedAt")), row.optBoolean("canRemind"),
+                        row.epoch("extensionDue"),
+                        row.optBoolean("verified", status != SubmissionStatus.UNKNOWN),
+                    )
+                }.toMap()
+            }.orEmpty(),
         )
     }
 

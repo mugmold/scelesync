@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +54,9 @@ import app.scelesync.data.Assignment
 import app.scelesync.data.CourseActivity
 import app.scelesync.data.CourseActivityDate
 import app.scelesync.data.Deadline
+import app.scelesync.data.SubmissionCheck
+import app.scelesync.data.SubmissionStatus
+import app.scelesync.data.submissionTarget
 import app.scelesync.data.futureOpening
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
@@ -115,7 +121,8 @@ internal fun DeadlineList(
             items(recent, key = Deadline::key, contentType = { "deadline" }) { deadline ->
                 DeadlineRow(
                     deadline, selectedId == deadline.key, showCourse, onSelect, currentTime,
-                    passed = true, modifier = Modifier.animateItem(),
+                    passed = true, modifier = Modifier.animateItem(), submission = state.submissions[deadline.submissionTarget],
+                    showOpeningHistory = !showCourse,
                 )
             }
         }
@@ -133,6 +140,8 @@ internal fun DeadlineList(
                 deadline, selectedId == deadline.key, showCourse, onSelect, currentTime,
                 passed = deadline.dueAt.isBefore(currentTime),
                 modifier = Modifier.animateItem(),
+                submission = state.submissions[deadline.submissionTarget],
+                showOpeningHistory = !showCourse,
             )
         }
     }
@@ -144,6 +153,8 @@ internal fun SyncHeader(
     onRefresh: () -> Unit,
     onSignOut: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenInbox: () -> Unit,
+    hasUnreadInbox: Boolean,
     syncedAt: Instant?,
     needsRetry: Boolean,
 ) {
@@ -166,10 +177,21 @@ internal fun SyncHeader(
         }
         SyncButton(
             syncing = state.isSyncing,
+            marksCompletion = state.busy || state.backgroundSync || state.checkingUpdates || state.loadingMoreAnnouncements,
             needsRetry = needsRetry,
             retryHintAt = state.retryHintAt,
             onRefresh = onRefresh,
         )
+        IconButton(onClick = onOpenInbox) {
+            BadgedBox(badge = { if (hasUnreadInbox) Badge(containerColor = MaterialTheme.colorScheme.error) }) {
+                Icon(
+                    painterResource(R.drawable.ic_inbox),
+                    contentDescription = stringResource(
+                        if (hasUnreadInbox) R.string.notification_inbox_unread else R.string.notification_inbox,
+                    ),
+                )
+            }
+        }
         Box {
             IconButton(onClick = { showAccount = true }) {
                 Icon(Icons.Default.AccountCircle, contentDescription = stringResource(R.string.account))
@@ -242,9 +264,11 @@ internal fun DeadlineRow(
     showCourse: Boolean,
     onSelect: (String) -> Unit,
     currentTime: Instant,
+    modifier: Modifier = Modifier,
     compact: Boolean = false,
     passed: Boolean = false,
-    modifier: Modifier = Modifier,
+    submission: SubmissionCheck? = null,
+    showOpeningHistory: Boolean = false,
 ) {
     val title = remember(deadline.title) { deadline.title.sceleText() }
     val course = remember(deadline.course) { deadline.course.title.sceleText() }
@@ -282,27 +306,13 @@ internal fun DeadlineRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                deadline.opensAt.futureOpening(currentTime)?.let { opening ->
-                    DeadlineDateLine(R.string.schedule_opens, opening)
+                val opening = if (showOpeningHistory) deadline.opensAt else deadline.opensAt.futureOpening(currentTime)
+                opening?.let {
+                    DeadlineDateLine(if (it > currentTime) R.string.schedule_opens else R.string.schedule_opened, it)
                 }
                 DeadlineDateLine(R.string.due, deadline.dueAt)
-                if (passed) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Default.Warning, contentDescription = null,
-                            modifier = Modifier.size(13.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            stringResource(R.string.deadline_passed),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
+                if (submission?.status == SubmissionStatus.SUBMITTED) SubmissionLabel(submission)
+                if (passed) DeadlinePassedLabel()
             }
         }
     }
@@ -318,10 +328,13 @@ private fun DeadlineDateLine(label: Int, time: Instant) {
 }
 
 @Composable
-internal fun DeadlineDetail(deadline: Deadline, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit) {
+internal fun DeadlineDetail(
+    deadline: Deadline, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit, submission: SubmissionCheck? = null,
+    showOpeningHistory: Boolean = false,
+) {
     val assignment = deadline.assignment
     if (assignment != null) {
-        AssignmentDetail(assignment, loadPreviewImage, onBack)
+        AssignmentDetail(assignment.copy(dueAt = deadline.dueAt), loadPreviewImage, onBack, submission, showOpeningHistory)
         return
     }
 
@@ -343,11 +356,18 @@ internal fun DeadlineDetail(deadline: Deadline, loadPreviewImage: PreviewImageLo
         dates = dates,
         files = emptyList(),
     )
-    CourseContentDetail(deadline.course, deadline.title, activity.description, loadPreviewImage, onBack, activity)
+    CourseContentDetail(
+        deadline.course, deadline.title, activity.description, loadPreviewImage, onBack, activity,
+        submission, showOpeningHistory, deadline.dueAt,
+    )
 }
 
 @Composable
-internal fun AssignmentDetail(assignment: Assignment, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit) {
+internal fun AssignmentDetail(
+    assignment: Assignment, loadPreviewImage: PreviewImageLoader, onBack: () -> Unit, submission: SubmissionCheck? = null,
+    showOpeningHistory: Boolean = false,
+    extensionDue: Instant? = submission?.extensionDue,
+) {
     val title = remember(assignment.title) { assignment.title.sceleText() }
     val course = remember(assignment.course) { assignment.course.title.sceleText() }
     val uriHandler = LocalUriHandler.current
@@ -389,12 +409,16 @@ internal fun AssignmentDetail(assignment: Assignment, loadPreviewImage: PreviewI
                 )
             }
             val now = rememberCurrentTime()
-            assignment.opensAt.futureOpening(now)?.let { DuePanel(it, R.string.schedule_opens) }
+            val opening = if (showOpeningHistory) assignment.opensAt else assignment.opensAt.futureOpening(now)
+            opening?.let { DuePanel(it, if (it > now) R.string.schedule_opens else R.string.schedule_opened) }
+            val due = listOfNotNull(assignment.dueAt, extensionDue).maxOrNull()
             if (assignment.kind == TrackedActivityKind.Quiz) {
-                assignment.dueAt?.let { DuePanel(it, R.string.quiz_closes) }
+                due?.let { DuePanel(it, R.string.quiz_closes) }
             } else {
-                DuePanel(assignment.dueAt, R.string.due)
+                DuePanel(due, R.string.due)
             }
+            SubmissionLabel(submission)
+            if (showOpeningHistory && due?.let { it <= now } == true) DeadlinePassedLabel()
             if (assignment.instructionsHtml.isNotBlank()) {
                 DetailSection(stringResource(R.string.instructions)) {
                     MoodlePreview(assignment.instructionsHtml, assignment.webUrl, loadPreviewImage, openInBrowser)
@@ -427,6 +451,41 @@ internal fun AssignmentDetail(assignment: Assignment, loadPreviewImage: PreviewI
             }
         }
     }
+}
+
+@Composable
+internal fun DeadlinePassedLabel() {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Default.Warning, contentDescription = null,
+            modifier = Modifier.size(13.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            stringResource(R.string.deadline_passed),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+@Composable
+internal fun SubmissionLabel(submission: SubmissionCheck?) {
+    val status = when (submission?.status) {
+        SubmissionStatus.SUBMITTED -> R.string.submission_submitted
+        SubmissionStatus.NOT_SUBMITTED -> R.string.submission_pending
+        SubmissionStatus.IN_PROGRESS -> R.string.submission_in_progress
+        else -> return
+    }
+    Text(
+        stringResource(status),
+        style = MaterialTheme.typography.labelMedium,
+        color = if (submission.status == SubmissionStatus.SUBMITTED) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

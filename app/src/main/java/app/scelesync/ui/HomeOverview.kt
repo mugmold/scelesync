@@ -41,7 +41,7 @@ import app.scelesync.data.Announcement
 import app.scelesync.data.Deadline
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
-import app.scelesync.data.recentDeadlineRows
+import app.scelesync.data.submissionTarget
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -52,7 +52,8 @@ private val PublishedDate = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.EN
 @Composable
 internal fun HomeOverview(
     state: SceleUiState.SignedIn,
-    recentDeadlines: List<Deadline>,
+    deadlinePreview: List<Deadline>,
+    recentDeadlineCount: Int,
     currentTime: Instant,
     listState: LazyListState,
     onOpenDeadline: (String) -> Unit,
@@ -61,7 +62,6 @@ internal fun HomeOverview(
     onViewAnnouncements: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val preview = remember(recentDeadlines, currentTime) { recentDeadlines.recentDeadlineRows(currentTime) }
     LazyColumn(
         state = listState,
         modifier = modifier,
@@ -71,25 +71,26 @@ internal fun HomeOverview(
         item(key = "deadlines", contentType = "heading") {
             OverviewHeading(
                 title = stringResource(R.string.recent_deadlines),
-                count = recentDeadlines.size,
+                count = recentDeadlineCount,
                 onViewAll = onViewDeadlines,
             )
         }
-        if (recentDeadlines.isEmpty() || state.error != null || state.partial) {
+        if (deadlinePreview.isEmpty() || state.error != null || state.partial) {
             item(key = "deadline-status", contentType = "status") {
                 FeedStatus(
                     state,
-                    emptyLabel = R.string.no_recent_deadlines.takeIf { recentDeadlines.isEmpty() },
+                    emptyLabel = R.string.no_recent_deadlines.takeIf { deadlinePreview.isEmpty() },
                     loadingLabel = R.string.fetching_deadlines,
                     showPartial = true,
                 )
             }
         }
-        items(preview, key = Deadline::key, contentType = { "deadline" }) {
+        items(deadlinePreview, key = Deadline::key, contentType = { "deadline" }) {
             DeadlineRow(
                 it, selected = false, showCourse = true, onSelect = onOpenDeadline, currentTime = currentTime, compact = true,
                 passed = it.dueAt.isBefore(currentTime),
                 modifier = Modifier.animateItem(),
+                submission = state.submissions[it.submissionTarget],
             )
         }
         item(key = "announcements", contentType = "heading") {

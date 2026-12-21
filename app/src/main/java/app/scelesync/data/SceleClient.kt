@@ -52,7 +52,14 @@ private val PreviewImageTypes = setOf("image/avif", "image/gif", "image/jpeg", "
 
 internal data class Account(val id: Long, val name: String)
 
-internal data class Course(val id: Long, val title: String, val code: String)
+internal data class Course(
+    val id: Long,
+    val title: String,
+    val code: String,
+    val isTeaching: Boolean = false,
+    val roleRefreshAt: Instant? = null,
+    val roleVerified: Boolean = false,
+)
 
 internal data class AssignmentAttachment(
     val name: String,
@@ -170,12 +177,68 @@ internal class SceleClient(
         courses
     }
 
+    suspend fun courseGradebookAccess(token: String, courses: List<Course>): Map<Long, Boolean> = network {
+        val result = call(token, "core_course_get_user_administration_options") {
+            courses.forEachIndexed { index, course -> add("courseids[$index]", course.id.toString()) }
+        } as? JSONObject ?: serviceError()
+        result.getJSONArray("courses").objects().mapNotNull { row ->
+            val options = row.optJSONArray("options") ?: return@mapNotNull null
+            val gradebook = options.objects().firstOrNull { it.optString("name") == "gradebook" } ?: return@mapNotNull null
+            if (!gradebook.has("available") || gradebook.isNull("available")) return@mapNotNull null
+            row.getLong("id") to (gradebook.optBoolean("available") || gradebook.optInt("available") == 1)
+        }.toMap()
+    }
+
+    suspend fun ownCourseRoles(token: String, accountId: Long, courseId: Long): Set<String>? = network {
+        val result = call(token, "core_user_get_course_user_profiles") {
+            add("userlist[0][userid]", accountId.toString())
+            add("userlist[0][courseid]", courseId.toString())
+        } as? JSONArray ?: serviceError()
+        val profile = result.objects().firstOrNull { it.optLong("id") == accountId }
+        profile?.optJSONArray("roles")?.objects()?.mapTo(HashSet()) { it.optString("shortname") }
+    }
+
     suspend fun courseOutline(token: String, courseId: Long): CourseOutline = network {
         val result = call(token, "core_course_get_contents") {
             add("courseid", courseId.toString())
         } as? JSONArray ?: serviceError()
 
         parseCourseOutline(result, coursePageUrl(courseId), now())
+    }
+
+    suspend fun submission(token: String, accountId: Long, target: SubmissionTarget): SubmissionCheck = network {
+        val result = when (target.module) {
+            "assign" -> call(token, "mod_assign_get_submission_status") {
+                add("assignid", target.instanceId.toString())
+            }
+            "quiz" -> call(token, "mod_quiz_get_user_attempts") {
+                add("quizid", target.instanceId.toString())
+                add("status", "all")
+            }
+            "feedback" -> call(token, "mod_feedback_get_feedback_access_information") {
+                add("feedbackid", target.instanceId.toString())
+            }
+            "questionnaire" -> return@network questionnaireSubmissions(token, accountId, target.courseId)[target]
+                ?: SubmissionCheck(SubmissionStatus.UNKNOWN, now())
+            else -> return@network SubmissionCheck(SubmissionStatus.UNKNOWN, now())
+        } as? JSONObject ?: serviceError()
+        val checkedAt = now()
+        if ((result.optJSONArray("warnings")?.length() ?: 0) > 0) {
+            return@network SubmissionCheck(SubmissionStatus.UNKNOWN, checkedAt)
+        }
+        when (target.module) {
+            "assign" -> result.assignmentSubmission(accountId, checkedAt)
+            "quiz" -> result.quizSubmission(checkedAt)
+            else -> result.feedbackSubmission(checkedAt)
+        }
+    }
+
+    suspend fun questionnaireSubmissions(token: String, accountId: Long, courseId: Long): Map<SubmissionTarget, SubmissionCheck> = network {
+        val result = call(token, "core_completion_get_activities_completion_status") {
+            add("courseid", courseId.toString())
+            add("userid", accountId.toString())
+        } as? JSONObject ?: serviceError()
+        result.questionnaireSubmissions(courseId, now())
     }
 
     suspend fun quizzes(token: String, courses: List<Course>): AssignmentFeed = network {
@@ -288,7 +351,11 @@ internal class SceleClient(
                 forum.timestamp("timemodified"), forum.nonBlank("intro").orEmpty(), opensAt, forum.getLong("cmid"),
             )
         }
-        val scheduledDeadlines = (forumDeadlines + deadlines).distinctBy { event ->
+        val forumsWithDeadline = forumDeadlines.mapTo(HashSet()) { it.courseId to it.instanceId }
+        val calendarDeadlines = deadlines.filterNot { event ->
+            event.module == "forum" && (event.courseId to event.instanceId) in forumsWithDeadline
+        }
+        val scheduledDeadlines = (forumDeadlines + calendarDeadlines).distinctBy { event ->
             Triple(event.courseId, event.module to event.instanceId, event.dueAt)
         }
         val scheduledActivities = scheduledDeadlines.mapTo(HashSet()) { event ->
@@ -310,7 +377,9 @@ internal class SceleClient(
         scheduledDeadlines + openingOnly
     }
 
-    suspend fun gradeOverview(token: String, accountId: Long): GradeOverview = network {
+    suspend fun gradeOverview(token: String, accountId: Long, courseIds: Set<Long>? = null): GradeOverview = network {
+        if (courseIds?.isEmpty() == true) return@network GradeOverview(emptyMap(), now())
+
         val result = call(token, "gradereport_overview_get_course_grades") {
             add("userid", accountId.toString())
         } as? JSONObject ?: serviceError()
@@ -318,7 +387,8 @@ internal class SceleClient(
         val totals = result.getJSONArray("grades").objects().associate { row ->
             row.getLong("courseid") to row.getString("grade")
         }
-        GradeOverview(totals, now())
+        val visibleTotals = if (courseIds == null) totals else totals.filterKeys(courseIds::contains)
+        GradeOverview(visibleTotals, now())
     }
 
     suspend fun gradeReport(
@@ -368,7 +438,10 @@ internal class SceleClient(
                 .firstOrNull { it.optLong("userid") == accountId }?.optJSONArray("tabledata") ?: serviceError()
             gradeCategories(rows)
         }
-        report.copy(categories = categories, hasCategoryMetadata = true)
+        val hasCategoryMetadata = report.items.asSequence().filter { it.type == "category" }
+            .mapNotNull(GradeItem::categoryInstanceId)
+            .all { !categories[it]?.name.isNullOrBlank() }
+        report.copy(categories = categories, hasCategoryMetadata = hasCategoryMetadata)
     } catch (_: SceleException) {
         // keep the verified grade items if the optional labels are unavailable
         report

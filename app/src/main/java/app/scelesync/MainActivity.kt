@@ -35,15 +35,15 @@ class MainActivity : ComponentActivity() {
                 SceleViewModel(
                     services.client,
                     services.sessions,
-                    services.dashboardCache,
-                    services.readerCache,
-                    services.imageCache,
+                    services.dashboard,
+                    services.courseContent,
                     services.updates,
                 )
             }
             val state by model.state.collectAsStateWithLifecycle()
             val pendingUpdate by updateIntent.collectAsStateWithLifecycle()
             val settings by services.updates.settings.collectAsStateWithLifecycle()
+            val history by services.updates.history.collectAsStateWithLifecycle()
             val destination = pendingUpdate?.let { UpdateDestination.from(it, settings.generation) }
             SceleTheme {
                 ProvideDeviceTimeZone {
@@ -63,6 +63,10 @@ class MainActivity : ComponentActivity() {
                             onOpenSettings = openSettings,
                             updateDestination = destination,
                             onUpdateOpened = { updateIntent.compareAndSet(pendingUpdate, null) },
+                            inbox = history,
+                            onReadInbox = model::readInbox,
+                            onMarkInboxEntryRead = model::markInboxEntryRead,
+                            onRefreshSubmission = model::refreshSubmission,
                         )
                     }
                 }

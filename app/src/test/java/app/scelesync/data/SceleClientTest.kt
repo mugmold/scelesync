@@ -790,6 +790,33 @@ class SceleClientTest {
     }
 
     @Test
+    fun forumDueDateTakesPrecedenceOverItsCalendarCutoff() = runBlocking {
+        val course = Course(12, "Course", "A")
+        val client = client { _, form ->
+            when (form["wsfunction"]) {
+                "core_calendar_get_calendar_events" -> """
+                    {"events":[
+                        {"id":1,"courseid":12,"modulename":"forum","instance":10,"timestart":70,"eventtype":"open"},
+                        {"id":2,"courseid":12,"modulename":"forum","instance":10,"timestart":90,"eventtype":"due","name":"Discussion due"},
+                        {"id":3,"courseid":12,"modulename":"forum","instance":10,"timestart":120,"eventtype":"cutoff","name":"Discussion closed"},
+                        {"id":4,"courseid":12,"modulename":"forum","instance":11,"timestart":150,"eventtype":"close","name":"Another discussion"}
+                    ],"warnings":[]}
+                """.trimIndent()
+                "mod_forum_get_forums_by_courses" ->
+                    """[{"id":10,"cmid":45,"course":12,"name":"Discussion","duedate":90,"cutoffdate":120}]"""
+                else -> error("Unexpected request")
+            }
+        }
+
+        val schedules = client.calendarSchedules("test-token", listOf(course))
+        val discussion = schedules.single { it.instanceId == 10L }
+        assertEquals(45L, discussion.moduleId)
+        assertEquals(Instant.ofEpochSecond(70), discussion.opensAt)
+        assertEquals(Instant.ofEpochSecond(90), discussion.dueAt)
+        assertEquals(Instant.ofEpochSecond(150), schedules.single { it.instanceId == 11L }.dueAt)
+    }
+
+    @Test
     fun calendarFailureKeepsVerifiedAssignmentAndQuizChangesAndTheCachedCalendar() = runBlocking {
         val course = Course(12, "Course", "A")
         val cachedCalendar = CalendarSchedule(1, course.id, 8, "feedback", "Feedback", Instant.ofEpochSecond(60), null, "")
@@ -849,6 +876,16 @@ class SceleClientTest {
     }
 
     @Test
+    fun aGradeOverviewWithoutStudentCoursesIsFreshAndDoesNotRequestMoodle() = runBlocking {
+        val client = client { _, _ -> error("Unexpected grade request") }
+
+        val overview = client.gradeOverview("test-token", 42, emptySet())
+
+        assertTrue(overview.totals.isEmpty())
+        assertTrue(overview.syncedAt.isFresh())
+    }
+
+    @Test
     fun categoryTableFailureKeepsTheAuthorizedGradeReport() = runBlocking {
         val client = client { _, form ->
             when (form["wsfunction"]) {
@@ -887,6 +924,20 @@ class SceleClientTest {
         assertTrue(enriched.hasCategoryMetadata)
         assertEquals("Programming", enriched.categories[19L]?.name)
         assertEquals(checkedAt, enriched.syncedAt)
+        assertEquals(cached.items, enriched.items)
+    }
+
+    @Test
+    fun gradeCategoryEnrichmentRejectsAMissingVisibleCategory() = runBlocking {
+        val subtotal = GradeItem(5, "", "category", "", "95", "", "", "", categoryInstanceId = 19)
+        val cached = CourseGradeReport(listOf(subtotal), Instant.EPOCH, hasCategoryMetadata = false)
+        val client = client { _, form ->
+            assertEquals("gradereport_user_get_grades_table", form["wsfunction"])
+            """{"tables":[{"userid":42,"tabledata":[]}],"warnings":[]}"""
+        }
+
+        val enriched = client.loadGradeCategories("test-token", 42, 12, cached)
+        assertFalse(enriched.hasCategoryMetadata)
         assertEquals(cached.items, enriched.items)
     }
 

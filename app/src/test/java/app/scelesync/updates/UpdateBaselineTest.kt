@@ -31,8 +31,8 @@ class UpdateBaselineTest {
         val corrected = historical.copy(dueAt = now.minusSeconds(3000))
         val latest = listOf(moved, added, corrected)
         val (updated, changes) = baseline.checkDeadlines(latest, assignments)
-        assertEquals(latest.map(Deadline::key), changes.map { (it as SceleUpdate.DeadlineChanged).key })
-        assertEquals(listOf(added.key), changes.filterIsInstance<SceleUpdate.DeadlineChanged>().filter { it.isNew }.map { it.key })
+        assertEquals(latest.map(Deadline::key), changes.map(SceleUpdate.DeadlineChanged::key))
+        assertEquals(listOf(added.key), changes.filter(SceleUpdate.DeadlineChanged::isNew).map(SceleUpdate.DeadlineChanged::key))
         assertTrue(updated.checkDeadlines(latest, assignments).second.isEmpty())
     }
 
@@ -68,11 +68,13 @@ class UpdateBaselineTest {
         val quiz = deadline("activity-2", now.plusSeconds(600)).copy(module = "quiz")
         val quizzes = setOf(DeadlineScope(course.id, DeadlineSource.QUIZ))
         val verified = assignments + quizzes
-        val (baseline, _) = UpdateBaseline().checkDeadlines(listOf(assignment, quiz), verified)
+        val (baseline, _) = UpdateBaseline().checkDeadlines(listOf(assignment, quiz), verified, now)
 
         val movedQuiz = quiz.copy(dueAt = now.plusSeconds(900))
-        val (partial, changes) = baseline.checkDeadlines(listOf(movedQuiz), quizzes)
+        val later = now.plusSeconds(600)
+        val (partial, changes) = baseline.checkDeadlines(listOf(movedQuiz), quizzes, later)
         assertEquals(listOf(SceleUpdate.DeadlineChanged(quiz.key, quiz.title, course.title, movedQuiz.dueAt, previousDueAt = quiz.dueAt)), changes)
+        assertEquals(assignments.associateWith { now } + quizzes.associateWith { later }, partial.verifiedDeadlinesAt)
 
         val restored = partial.checkDeadlines(listOf(assignment, movedQuiz), verified)
         assertTrue(restored.second.isEmpty())
@@ -112,16 +114,16 @@ class UpdateBaselineTest {
 
         val opened = entry(now.minusSeconds(60))
         val (afterOpen, openedUpdates) = afterShift.checkDeadlines(listOf(opened), calendar, now)
-        val openChange = openedUpdates.single() as SceleUpdate.DeadlineChanged
+        val openChange = openedUpdates.single()
         assertEquals(OpeningChange.NOW_OPEN, openChange.openingChange)
         assertEquals(null, openChange.previousDueAt)
 
-        val closedAgain = afterOpen.checkDeadlines(listOf(shifted), calendar, now).second.single() as SceleUpdate.DeadlineChanged
+        val closedAgain = afterOpen.checkDeadlines(listOf(shifted), calendar, now).second.single()
         assertEquals(OpeningChange.NO_LONGER_OPEN, closedAgain.openingChange)
         assertEquals(shifted.opensAt, closedAgain.announcedOpening)
 
         val laterDue = shifted.copy(dueAt = due.plusSeconds(600))
-        val changedDue = afterShift.checkDeadlines(listOf(laterDue), calendar, now).second.single() as SceleUpdate.DeadlineChanged
+        val changedDue = afterShift.checkDeadlines(listOf(laterDue), calendar, now).second.single()
         assertNull(changedDue.announcedOpening)
     }
 
@@ -287,6 +289,30 @@ class UpdateBaselineTest {
             SceleUpdate.GradeChanged(course.id, main.id, "UTS", null, course.title, kind = GradeChange.HIDDEN),
         ), componentChanges)
         assertTrue(componentsOnly.checkGrades(course.id, course.title, examReport(question)).second.isEmpty())
+    }
+
+    @Test
+    fun missingGradeCategoryMetadataDoesNotAnnounceSuppressedComponentsOrAdvanceTheBaseline() {
+        val question = grade(1, "No 1", "8", type = "manual").copy(categoryId = 10)
+        val main = grade(2, "UTS", "75").copy(categoryId = 10)
+        val subtotal = grade(3, "", "75", type = "category").copy(categoryInstanceId = 10)
+        val (baseline, _) = UpdateBaseline().checkGrades(course.id, course.title, examReport(question, main, subtotal))
+        val updatedMain = main.copy(grade = "80")
+        val updatedQuestion = question.copy(grade = "9")
+        val missingCategories = report(updatedQuestion, updatedMain, subtotal)
+            .copy(hasCategoryMetadata = false)
+
+        val (retained, interim) = baseline.checkGrades(course.id, course.title, missingCategories)
+        assertEquals(baseline, retained)
+        assertTrue(interim.isEmpty())
+        assertTrue(GradeNotificationId(course.id, main.id).shouldDismiss(
+            null, mapOf(course.id to missingCategories.publishedGradeValues()), shownScore = "75",
+        ))
+
+        val recovered = examReport(updatedQuestion, updatedMain, subtotal)
+        assertEquals(listOf(SceleUpdate.GradeChanged(
+            course.id, main.id, "UTS", "80", course.title, kind = GradeChange.CHANGED, previousScore = "75",
+        )), retained.checkGrades(course.id, course.title, recovered).second)
     }
 
     @Test

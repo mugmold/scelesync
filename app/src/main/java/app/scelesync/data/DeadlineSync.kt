@@ -1,5 +1,7 @@
 package app.scelesync.data
 
+import java.time.Instant
+
 internal data class DeadlineSyncResult(
     val assignments: List<Assignment>,
     val calendar: List<CalendarSchedule>,
@@ -9,6 +11,33 @@ internal data class DeadlineSyncResult(
     val calendarVerified: Boolean,
     val error: SceleException?,
 )
+
+internal fun DeadlineSyncResult.retainSubmissionChecks(
+    checks: Map<SubmissionTarget, SubmissionCheck>,
+    previousCalendar: List<CalendarSchedule>,
+): Map<SubmissionTarget, SubmissionCheck> {
+    if (checks.isEmpty()) return checks
+    val listed = assignments.mapTo(HashSet(), Assignment::submissionTarget)
+    calendar.mapNotNullTo(listed, CalendarSchedule::submissionTarget)
+    val previouslyScheduled = previousCalendar.mapNotNullTo(HashSet(), CalendarSchedule::submissionTarget)
+    return checks.filterKeys { target ->
+        val verified = when (target.module) {
+            "assign" -> target.courseId in assignmentCourses
+            "quiz" -> target.courseId in quizCourses
+            else -> calendarVerified && target in previouslyScheduled
+        }
+        !verified || target in listed
+    }
+}
+
+internal fun DashboardSnapshot.withDeadlines(work: DeadlineSyncResult, now: Instant = Instant.now()): DashboardSnapshot =
+    copy(
+        assignments = work.assignments,
+        calendarSchedules = work.calendar,
+        syncedAt = if (work.partial) syncedAt else now,
+        partial = work.partial,
+        submissions = work.retainSubmissionChecks(submissions, calendarSchedules),
+    )
 
 internal suspend fun SceleClient.syncDeadlines(
     token: String,
@@ -56,12 +85,15 @@ internal fun SceleFailure?.stopsFurtherSync(): Boolean = when (this) {
 
 internal fun DashboardSnapshot.withCourses(courses: List<Course>): DashboardSnapshot {
     val enrolled = courses.mapTo(HashSet(), Course::id)
+    val taking = courses.takingCourses
+    val students = taking.mapTo(HashSet(), Course::id)
     return copy(
         courses = courses,
-        assignments = assignments.retainEnrolledCourses(courses),
-        calendarSchedules = calendarSchedules.filter { it.courseId in enrolled },
-        gradeReports = gradeReports.filterKeys { it in enrolled },
-        gradeOverview = gradeOverview?.let { it.copy(totals = it.totals.filterKeys { id -> id in enrolled }) },
+        assignments = assignments.retainEnrolledCourses(taking),
+        calendarSchedules = calendarSchedules.filter { it.courseId in students },
+        gradeReports = gradeReports.filterKeys { it in students },
+        gradeOverview = gradeOverview?.let { it.copy(totals = it.totals.filterKeys(students::contains)) },
+        submissions = submissions.filterKeys { it.courseId in students },
         courseOutlines = courseOutlines.filterKeys { it in enrolled },
     )
 }
