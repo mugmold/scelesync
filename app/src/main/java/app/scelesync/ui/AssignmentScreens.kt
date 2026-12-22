@@ -334,16 +334,25 @@ internal fun DeadlineDetail(
         return
     }
 
-    val event = requireNotNull(deadline.event)
-    val original = deadline.activity
+    val activity = deadline.calendarActivity()
+    CourseContentDetail(
+        deadline.course, deadline.title, activity.description, loadPreviewImage, onBack, activity,
+        submission, showOpeningHistory, deadline.dueAt, submissionUnavailable || submission?.verified == false, notice,
+    )
+}
+
+@Composable
+internal fun Deadline.calendarActivity(): CourseActivity {
+    val event = requireNotNull(event)
+    val original = activity
     val dates = buildList {
-        deadline.opensAt?.let { add(CourseActivityDate(stringResource(R.string.schedule_opens), it)) }
-        add(CourseActivityDate(stringResource(R.string.due), deadline.dueAt))
+        opensAt?.let { add(CourseActivityDate(stringResource(R.string.schedule_opens), it)) }
+        add(CourseActivityDate(stringResource(R.string.due), dueAt))
     }
-    val activity = original?.copy(webUrl = original.webUrl ?: event.webUrl, dates = dates) ?: CourseActivity(
+    return original?.copy(webUrl = original.webUrl ?: event.webUrl, dates = dates) ?: CourseActivity(
         id = event.moduleId ?: event.id,
-        title = deadline.title,
-        type = deadline.module,
+        title = title,
+        type = module,
         description = event.description,
         webUrl = event.webUrl,
         restricted = false,
@@ -351,10 +360,6 @@ internal fun DeadlineDetail(
         indent = 0,
         dates = dates,
         files = emptyList(),
-    )
-    CourseContentDetail(
-        deadline.course, deadline.title, activity.description, loadPreviewImage, onBack, activity,
-        submission, showOpeningHistory, deadline.dueAt, submissionUnavailable || submission?.verified == false, notice,
     )
 }
 

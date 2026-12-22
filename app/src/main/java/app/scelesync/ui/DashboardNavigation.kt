@@ -1,17 +1,10 @@
 package app.scelesync.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +17,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
@@ -36,6 +31,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -43,17 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
-import kotlin.math.abs
+import kotlinx.coroutines.flow.drop
 
 internal enum class DashboardTab(val label: Int, val icon: ImageVector) {
     HOME(R.string.home, Icons.Default.Home),
@@ -108,61 +101,34 @@ internal fun DashboardDock(current: DashboardTab, onSelect: (DashboardTab) -> Un
 }
 
 @Composable
-internal fun DashboardPageTransition(
+internal fun DashboardPager(
     tab: DashboardTab,
-    modifier: Modifier,
+    swipeEnabled: Boolean,
+    onSelect: (DashboardTab) -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable (DashboardTab) -> Unit,
 ) {
-    AnimatedContent(
-        targetState = tab,
-        modifier = modifier.clipToBounds(),
-        transitionSpec = {
-            val direction = if (targetState.ordinal > initialState.ordinal) AnimatedContentTransitionScope.SlideDirection.Start
-            else AnimatedContentTransitionScope.SlideDirection.End
-            slideIntoContainer(direction, tween(250)) togetherWith slideOutOfContainer(direction, tween(250))
-        },
-        label = "dashboard page slide",
-        content = { Column(Modifier.fillMaxWidth().fillMaxHeight()) { content(it) } },
-    )
-}
-
-@Composable
-internal fun Modifier.swipeDashboardTabs(
-    current: DashboardTab,
-    enabled: Boolean,
-    onSelect: (DashboardTab) -> Unit,
-): Modifier {
-    val direction = LocalLayoutDirection.current
+    val pager = rememberPagerState(initialPage = tab.ordinal) { DashboardTab.entries.size }
     val select by rememberUpdatedState(onSelect)
-    if (!enabled) return this
 
-    return pointerInput(current, direction) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            val edge = 24.dp.toPx()
-            if (down.position.x < edge || down.position.x > size.width - edge) return@awaitEachGesture
-
-            var distance = 0f
-            // children see input first so the calendar pager and vertical lists can claim their own drags
-            val drag = awaitTouchSlopOrCancellation(down.id) { change, overSlop ->
-                if (abs(overSlop.x) >= abs(overSlop.y) * 1.4f && current.adjacentTab(overSlop.x, direction) != null) {
-                    distance = change.position.x - down.position.x
-                    change.consume()
-                }
-            } ?: return@awaitEachGesture
-            val completed = horizontalDrag(drag.id) { change ->
-                distance += change.positionChange().x
-                change.consume()
-            }
-            val threshold = (size.width * 0.16f).coerceIn(64.dp.toPx(), 120.dp.toPx())
-            if (!completed || abs(distance) < threshold) return@awaitEachGesture
-
-            current.adjacentTab(distance, direction)?.let(select)
+    LaunchedEffect(tab) {
+        if (pager.settledPage != tab.ordinal || pager.isScrollInProgress) {
+            pager.animateScrollToPage(tab.ordinal)
         }
     }
-}
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.drop(1).collect { page ->
+            select(DashboardTab.entries[page])
+        }
+    }
 
-private fun DashboardTab.adjacentTab(distance: Float, direction: LayoutDirection): DashboardTab? {
-    val forward = if (direction == LayoutDirection.Ltr) distance < 0 else distance > 0
-    return DashboardTab.entries.getOrNull(ordinal + if (forward) 1 else -1)
+    HorizontalPager(
+        state = pager,
+        modifier = modifier.clipToBounds(),
+        userScrollEnabled = swipeEnabled,
+        beyondViewportPageCount = 1,
+        key = { DashboardTab.entries[it] },
+    ) { page ->
+        Column(Modifier.fillMaxWidth().fillMaxHeight()) { content(DashboardTab.entries[page]) }
+    }
 }

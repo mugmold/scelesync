@@ -65,11 +65,18 @@ internal fun DashboardDeadlineDetail(
     inCourse: Boolean,
     submissionFailed: Boolean,
     loadPreviewImage: PreviewImageLoader,
+    savedCourseReading: SavedCourseReadingLoader,
+    fetchCourseReading: CourseReadingLoader,
     onBack: () -> Unit,
     notice: (@Composable () -> Unit)?,
 ) {
     if (waitingForSubmission) {
         ActivityDetailLoading(deadline.title, onBack, notice)
+    } else if (deadline.module == "forum" && deadline.activity != null) {
+        CourseForumScreen(
+            deadline.course, deadline.calendarActivity(), loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
+            scheduleNotice = notice,
+        )
     } else {
         DeadlineDetail(deadline, loadPreviewImage, onBack, submission, inCourse, submissionFailed, notice)
     }

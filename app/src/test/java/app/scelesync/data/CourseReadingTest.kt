@@ -9,6 +9,16 @@ import org.junit.Test
 
 class CourseReadingTest {
     @Test
+    fun forumIntroductionUsesTheCourseDescriptionWhenMoodleSendsEmptyMarkup() {
+        val fallback = "<p>Instructions from the course outline</p>"
+        val image = "<p><img src=\"https://example.test/assignment.png\"></p>"
+
+        assertEquals(fallback, forumIntroduction("<p><br>&nbsp;</p>", fallback))
+        assertEquals(image, forumIntroduction(image, fallback))
+        assertEquals("", forumIntroduction(null, "<div><br></div>"))
+    }
+
+    @Test
     fun aPageOfExistingThreadsStillAllowsLoadingTheNextPage() {
         val first = CourseReading.Forum(
             forumId = 7,

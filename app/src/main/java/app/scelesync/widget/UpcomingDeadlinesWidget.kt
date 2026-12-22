@@ -17,12 +17,16 @@ import app.scelesync.SceleApplication
 import app.scelesync.data.DashboardSnapshot
 import app.scelesync.data.Deadline
 import app.scelesync.data.LocalStorageException
+import app.scelesync.data.SubmissionStatus
 import app.scelesync.data.displayCalendarDate
 import app.scelesync.data.displayClock
+import app.scelesync.data.submissionTarget
 import app.scelesync.ui.sceleText
 import app.scelesync.updates.UpdateDestination
 import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -81,7 +85,7 @@ class UpcomingDeadlinesWidget : AppWidgetProvider() {
                             val views = render(app, snapshot, session != null, deadlines.take(rows), now)
                             manager.updateAppWidget(id, views)
                         }
-                        deadlines.firstOrNull()?.let { scheduleWidgetExpiryRefresh(app, it.dueAt, now) }
+                        scheduleWidgetExpiryRefresh(app, deadlines.firstOrNull()?.dueAt, now)
                     }
                 }
             } finally {
@@ -94,6 +98,11 @@ class UpcomingDeadlinesWidget : AppWidgetProvider() {
         val renderLock = Mutex()
     }
 }
+
+internal fun hasDeadlineWidget(context: Context): Boolean =
+    AppWidgetManager.getInstance(context)
+        .getAppWidgetIds(ComponentName(context, UpcomingDeadlinesWidget::class.java))
+        .isNotEmpty()
 
 internal fun refreshDeadlineWidgets(context: Context) {
     val provider = ComponentName(context, UpcomingDeadlinesWidget::class.java)
@@ -124,31 +133,50 @@ private fun render(
     }
     setViewVisibility(R.id.widget_deadline_message, if (message == null) View.GONE else View.VISIBLE)
     if (message != null) setTextViewText(R.id.widget_deadline_message, context.getString(message))
+    val action = if (signedIn) R.string.widget_view_all else R.string.widget_action_sign_in
+    setTextViewText(R.id.widget_open_deadlines, context.getString(action))
 
     val zone = ZoneId.systemDefault()
     val today = now.atZone(zone).toLocalDate()
     val use24Hour = DateFormat.is24HourFormat(context)
-    fun timeLabel(instant: Instant): String {
-        val local = instant.atZone(zone)
-        return context.getString(R.string.widget_time, local.toLocalDate().displayCalendarDate(today),
-            local.toLocalTime().displayClock(use24Hour))
-    }
-
     for (deadline in deadlines) {
         val row = RemoteViews(context.packageName, R.layout.upcoming_deadline_row)
+        val due = deadline.dueAt.atZone(zone)
+        row.setTextViewText(R.id.widget_deadline_date, WidgetDate.format(due))
+        row.setTextViewText(R.id.widget_deadline_time, due.toLocalTime().displayClock(use24Hour))
         row.setTextViewText(R.id.widget_deadline_title, deadline.title.sceleText())
-        row.setTextViewText(R.id.widget_deadline_subtitle, context.getString(
-            R.string.widget_deadline_subtitle, timeLabel(deadline.dueAt), deadline.course.title.sceleText(),
-        ))
+        val courseName = deadline.course.title.sceleText()
+        val subtitle = if (deadline.module == "forum") context.getString(R.string.widget_forum_course, courseName) else courseName
+        row.setTextViewText(R.id.widget_deadline_subtitle, subtitle)
+        val verified = snapshot?.submissions?.get(deadline.submissionTarget)?.takeIf { it.verified }
+        val status = when (verified?.status) {
+            SubmissionStatus.NOT_SUBMITTED -> R.string.submission_pending
+            SubmissionStatus.IN_PROGRESS -> R.string.submission_in_progress
+            else -> null
+        }
+        row.setViewVisibility(R.id.widget_submission_status, if (status == null) View.GONE else View.VISIBLE)
+        if (status != null) row.setTextViewText(R.id.widget_submission_status, context.getString(status))
         row.setOnClickPendingIntent(R.id.widget_deadline_row, widgetAction(context, accountId, deadline.key))
         addView(R.id.widget_deadline_rows, row)
     }
     val synced = snapshot?.syncedAt
     setViewVisibility(R.id.widget_deadlines_synced, if (synced == null) View.GONE else View.VISIBLE)
     if (synced != null) {
-        setTextViewText(R.id.widget_deadlines_synced, context.getString(R.string.widget_last_synced, timeLabel(synced)))
+        val local = synced.atZone(zone)
+        val clock = local.toLocalTime().displayClock(use24Hour)
+        val shortTime = when {
+            local.toLocalDate() == today -> clock
+            local.year == today.year -> context.getString(R.string.widget_time, WidgetDate.format(local), clock)
+            else -> WidgetArchivedDate.format(local)
+        }
+        val fullTime = context.getString(R.string.widget_time, local.toLocalDate().displayCalendarDate(today), clock)
+        setTextViewText(R.id.widget_deadlines_synced, context.getString(R.string.widget_last_synced, shortTime))
+        setContentDescription(R.id.widget_deadlines_synced, context.getString(R.string.widget_last_synced, fullTime))
     }
 }
+
+private val WidgetDate = DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
+private val WidgetArchivedDate = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.ENGLISH)
 
 private const val OPEN_WIDGET = "app.scelesync.OPEN_WIDGET"
 private const val WIDGET_ACCOUNT = "account"

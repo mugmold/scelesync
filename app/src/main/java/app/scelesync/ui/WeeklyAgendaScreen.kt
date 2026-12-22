@@ -44,11 +44,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
@@ -69,6 +74,14 @@ private val DayLabel = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.ENGLISH
 private val DayOfWeekLabel = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH)
 private val CompactDayLabel = DateTimeFormatter.ofPattern("EEEEE", Locale.ENGLISH)
 
+private val KeepWeekSwipeInAgenda = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        Offset(available.x, 0f)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        Velocity(available.x, 0f)
+}
+
 @Composable
 internal fun DeadlineViewOptions(agenda: Boolean, onChange: (Boolean) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -87,6 +100,7 @@ internal fun WeeklyAgendaScreen(
     onRefreshSubmission: (SubmissionTarget, String?) -> Unit,
     onOpenDeadline: (String) -> Unit,
     onOpenCourse: (Long, Long?) -> Unit,
+    active: Boolean = true,
 ) {
     val today = now.atZone(zone).toLocalDate()
     val weeks = remember(today) { AgendaWeekRange(today) }
@@ -114,7 +128,7 @@ internal fun WeeklyAgendaScreen(
     val eligible = remember(deadlines, selected, zone) {
         deadlines.filter { it.dueAt.atZone(zone).toLocalDate() == selected || it.opensAt?.atZone(zone)?.toLocalDate() == selected }
     }
-    ForegroundRefresh(selected, enabled = !state.isSyncing) {
+    ForegroundRefresh(selected, enabled = active && !state.isSyncing) {
         val visibleKeys = listState.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
         val visibleDeadlines = dayItems.asSequence().filter { it.rowKey in visibleKeys }
             .mapNotNull(AgendaEvent::deadlineKey).toSet()
@@ -147,7 +161,7 @@ internal fun WeeklyAgendaScreen(
                     ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.following_week)) }
                 }
             }
-            HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth()) { page ->
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().nestedScroll(KeepWeekSwipeInAgenda)) { page ->
                 val pageStart = weeks.startOf(page)
                 val selectedOnPage = weeks.selectedDate(pageStart, selectedWeekday)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {

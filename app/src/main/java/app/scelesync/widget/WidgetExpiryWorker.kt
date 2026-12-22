@@ -12,13 +12,17 @@ import java.util.concurrent.TimeUnit
 
 private const val WIDGET_EXPIRY = "upcoming-deadlines-widget-expiry"
 
-internal fun scheduleWidgetExpiryRefresh(context: Context, dueAt: Instant, now: Instant) {
+internal fun scheduleWidgetExpiryRefresh(context: Context, dueAt: Instant?, now: Instant) {
+    if (dueAt == null) {
+        cancelWidgetExpiryRefreshes(context)
+        return
+    }
     val delay = Duration.between(now, dueAt.plusSeconds(1)).toMillis().coerceAtLeast(0)
     val work = OneTimeWorkRequestBuilder<WidgetExpiryWorker>()
         .setInitialDelay(delay, TimeUnit.MILLISECONDS)
         .addTag(WIDGET_EXPIRY)
         .build()
-    WorkManager.getInstance(context).enqueueUniqueWork("$WIDGET_EXPIRY-${dueAt.epochSecond}", ExistingWorkPolicy.KEEP, work)
+    WorkManager.getInstance(context).enqueueUniqueWork(WIDGET_EXPIRY, ExistingWorkPolicy.REPLACE, work)
 }
 
 internal fun cancelWidgetExpiryRefreshes(context: Context) {

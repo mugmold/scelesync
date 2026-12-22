@@ -53,6 +53,7 @@ import app.scelesync.data.SavedCourseReading
 import app.scelesync.data.SceleException
 import app.scelesync.data.SceleFailure
 import app.scelesync.data.forumModuleUrl
+import app.scelesync.data.forumIntroduction
 import app.scelesync.data.forumThreadUrl
 import java.time.Instant
 import kotlin.time.TimeMark
@@ -73,6 +74,7 @@ internal fun CourseForumScreen(
     onBack: () -> Unit,
     initialDiscussionId: Long? = null,
     initialDiscussionSubject: String = "",
+    scheduleNotice: (@Composable () -> Unit)? = null,
 ) {
     val request = remember(course.id, activity.id) { CourseReadRequest.Forum(course.id, activity.id) }
     var discussionId by rememberSaveable { mutableStateOf(initialDiscussionId) }
@@ -139,7 +141,9 @@ internal fun CourseForumScreen(
     val selected = discussionId
     val forum = loaded
     val forumUrl = activity.webUrl ?: forumModuleUrl(activity.id)
-    val description = forum?.description?.ifBlank { activity.description } ?: activity.description
+    val description = remember(forum?.description, activity.description) {
+        forumIntroduction(forum?.description, activity.description)
+    }
     val viewingThread = selected != null && forum != null
     ForegroundRefresh(request, enabled = !viewingThread) {
         if (!checking) {
@@ -200,8 +204,11 @@ internal fun CourseForumScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (description.isNotBlank()) {
                         ForumDescriptionSummary(description, onOpen = { showDescription = true })
+                    } else if (forum != null && forum.discussions.isNotEmpty()) {
+                        ReaderMessage(R.string.forum_no_description)
                     }
                     ActivityScheduleDates(activity.dates, rememberCurrentTime())
+                    scheduleNotice?.invoke()
                     ReaderActions { BrowserButton(forumUrl, open) }
                     if (linkFailed) ReaderMessage(R.string.error_open_link)
                     ReadingAttachments(forum?.files.orEmpty(), open)

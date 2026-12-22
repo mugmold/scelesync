@@ -1,6 +1,7 @@
 package app.scelesync.data
 
 import java.time.Instant
+import org.jsoup.Jsoup
 
 internal const val COURSE_FORUM_PAGE_SIZE = 8
 
@@ -100,3 +101,10 @@ internal data class ForumPost(
 internal fun forumThreadUrl(discussionId: Long): String = "$SCELE_URL/mod/forum/discuss.php?d=$discussionId"
 internal fun forumModuleUrl(moduleId: Long): String = "$SCELE_URL/mod/forum/view.php?id=$moduleId"
 internal fun pageModuleUrl(moduleId: Long): String = "$SCELE_URL/mod/page/view.php?id=$moduleId"
+
+internal fun forumIntroduction(primary: String?, fallback: String): String =
+    listOfNotNull(primary, fallback).firstOrNull { html ->
+        if (html.isBlank()) return@firstOrNull false
+        val body = Jsoup.parseBodyFragment(html).body()
+        body.text().isNotBlank() || body.selectFirst("img[src], iframe[src], video, audio, object[data], embed[src]") != null
+    }.orEmpty()

@@ -19,7 +19,7 @@
             android:maxLines="2"
             android:text="@string/widget_upcoming_deadlines"
             android:textColor="@color/widget_text"
-            android:textSize="15sp"
+            android:textSize="16sp"
             android:textStyle="bold" />
         <TextView
             android:id="@+id/widget_open_deadlines"
@@ -27,7 +27,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
             android:gravity="center"
-            android:minHeight="44dp"
+            android:minHeight="48dp"
             android:text="@string/widget_view_all"
             android:textColor="@color/launcher_mark"
             android:textSize="13sp"
@@ -51,7 +51,7 @@
         android:id="@+id/widget_deadlines_synced"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="6dp"
         android:maxLines="1"
         android:ellipsize="end"
         android:textColor="@color/widget_secondary_text"

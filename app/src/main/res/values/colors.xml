@@ -5,4 +5,5 @@
     <color name="widget_surface">#27282D</color>
     <color name="widget_text">#F4F1E9</color>
     <color name="widget_secondary_text">#BCB9B1</color>
+    <color name="widget_accent_surface">#41351F</color>
 </resources>

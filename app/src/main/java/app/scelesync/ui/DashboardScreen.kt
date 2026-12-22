@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -71,6 +72,8 @@ import app.scelesync.data.withSubmissionExtension
 import app.scelesync.updates.InboxEntry
 import app.scelesync.updates.UpdateDestination
 import app.scelesync.updates.withinInboxRetention
+import app.scelesync.widget.hasDeadlineWidget
+import app.scelesync.widget.widgetSubmissionCandidates
 import java.time.Instant
 import kotlinx.coroutines.delay
 
@@ -233,8 +236,13 @@ internal fun SignedInScreen(
                 val assignment = picked?.assignment ?: activity?.let { courseAssignments[it.id] }
                 val hasDetails = assignment != null || picked?.event != null ||
                     activity?.let { it.description.isNotBlank() || it.dates.isNotEmpty() || it.files.isNotEmpty() } == true
+                val label = when {
+                    picked?.module == "forum" && picked.activity != null -> R.string.forum_schedule_refresh_failed
+                    hasDetails -> R.string.activity_refresh_failed_cached
+                    else -> R.string.activity_refresh_failed
+                }
                 LoadNotice(
-                    stringResource(if (hasDetails) R.string.activity_refresh_failed_cached else R.string.activity_refresh_failed),
+                    stringResource(label),
                     { onRefreshDeadlines(true) }, retryEnabled = !state.isSyncing,
                 )
             }
@@ -272,7 +280,10 @@ internal fun SignedInScreen(
                     activity == null && section == null -> onRefresh(false)
                 }
             }
-            picked != null -> onRefreshDeadlines(false)
+            picked != null -> {
+                if (picked.module == "forum" && picked.activity == null) onRefreshCourseOutline(picked.course.id, false)
+                onRefreshDeadlines(false)
+            }
             else -> onRefresh(false)
         }
     }
@@ -319,6 +330,7 @@ internal fun SignedInScreen(
         course != null -> courseDeadlinesFilters
         else -> deadlinesFilters
     }
+    val context = LocalContext.current
     val rawListing = remember(deadlines, course, screeningFilters, now, zone) {
         val scope = if (course == null) deadlines else deadlines.filter { it.course.id == course.id }
         scope.filterAndSort(screeningFilters, now, zone)
@@ -346,6 +358,11 @@ internal fun SignedInScreen(
         val onScreen = if (tab == DashboardTab.HOME) homePreview else rawListing.filter { it.key in visibleKeys }
         for (deadline in deadlineSubmissionChecks(onScreen, rawListing, state.submissions, checkTime)) {
             deadline.submissionTarget?.let { onRefreshSubmission(it, deadline.key) }
+        }
+        if (course == null && hasDeadlineWidget(context)) {
+            for (deadline in widgetSubmissionCandidates(deadlines, state.submissions, checkTime)) {
+                deadline.submissionTarget?.let { onRefreshSubmission(it, deadline.key) }
+            }
         }
     }
     BackHandler(
@@ -434,7 +451,7 @@ internal fun SignedInScreen(
                         key(picked.key) {
                             DashboardDeadlineDetail(
                                 picked, waitingForSubmission, activeSubmission, course != null,
-                                submissionFailed, loadPreviewImage, onBack, detailNotice,
+                                submissionFailed, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack, detailNotice,
                             )
                         }
                     }
@@ -474,13 +491,12 @@ internal fun SignedInScreen(
                     needsRetry = workNeedsRetry || newsNeedsRetry || state.courseOutlineErrors.isNotEmpty() || null in state.gradeErrors,
                 )
             }
-            DashboardPageTransition(
+            DashboardPager(
                 tab = tab,
-                modifier = Modifier.weight(1f).fillMaxWidth().swipeDashboardTabs(
-                    tab, enabled = course == null && (!viewingGrades || gradeCourse == null) &&
-                        picked == null && !browsingAnnouncements,
-                    onSelect = selectTab,
-                ),
+                swipeEnabled = course == null && (!viewingGrades || gradeCourse == null) &&
+                    picked == null && !browsingAnnouncements,
+                onSelect = selectTab,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
             ) { shownTab ->
                 val shownCourse = course.takeIf { shownTab == DashboardTab.COURSES }
                 if (shownTab == DashboardTab.DEADLINES) {
@@ -611,6 +627,7 @@ internal fun SignedInScreen(
                                             viewingAgendaCourse = true
                                             agendaActivityId = moduleId
                                         },
+                                        active = tab == DashboardTab.DEADLINES,
                                     )
                                 }
                             }
@@ -668,7 +685,7 @@ internal fun SignedInScreen(
                                             key(picked.key) {
                                                 DashboardDeadlineDetail(
                                                     picked, waitingForSubmission, activeSubmission, course != null,
-                                                    submissionFailed, loadPreviewImage, onBack, detailNotice,
+                                                    submissionFailed, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack, detailNotice,
                                                 )
                                             }
                                         }
