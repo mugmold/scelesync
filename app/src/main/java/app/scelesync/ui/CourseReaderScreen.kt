@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.data.AssignmentAttachment
+import app.scelesync.data.ActivityGrade
 import app.scelesync.data.Course
 import app.scelesync.data.CourseActivity
 import app.scelesync.data.CourseReadRequest
@@ -75,6 +76,7 @@ internal fun CourseForumScreen(
     initialDiscussionId: Long? = null,
     initialDiscussionSubject: String = "",
     scheduleNotice: (@Composable () -> Unit)? = null,
+    grades: List<ActivityGrade> = emptyList(),
 ) {
     val request = remember(course.id, activity.id) { CourseReadRequest.Forum(course.id, activity.id) }
     var discussionId by rememberSaveable { mutableStateOf(initialDiscussionId) }
@@ -208,6 +210,7 @@ internal fun CourseForumScreen(
                         ReaderMessage(R.string.forum_no_description)
                     }
                     ActivityScheduleDates(activity.dates, rememberCurrentTime())
+                    ActivityGradeLines(grades)
                     scheduleNotice?.invoke()
                     ReaderActions { BrowserButton(forumUrl, open) }
                     if (linkFailed) ReaderMessage(R.string.error_open_link)
@@ -436,6 +439,7 @@ internal fun CoursePageScreen(
     savedReading: SavedCourseReadingLoader,
     fetchReading: CourseReadingLoader,
     onBack: () -> Unit,
+    grades: List<ActivityGrade> = emptyList(),
 ) {
     val request = CourseReadRequest.Page(course.id, activity.id)
     val (content, pending, error, retryHintAt, refresh) = rememberSingleReading(request, savedReading, fetchReading)
@@ -455,6 +459,7 @@ internal fun CoursePageScreen(
             contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (grades.isNotEmpty()) item("grades") { ActivityGradeLines(grades) }
             val html = page?.html?.ifBlank { activity.description } ?: activity.description
             if (pending && page == null && html.isBlank()) item("loading") { LoadingStatus(R.string.fetching_page) }
             if (error != null) item("error") {

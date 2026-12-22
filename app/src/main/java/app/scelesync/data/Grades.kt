@@ -34,7 +34,35 @@ internal data class GradeItem(
     val feedback: String,
     val categoryId: Long? = null,
     val categoryInstanceId: Long? = null,
+    val activityInstanceId: Long? = null,
+    val itemNumber: Int? = null,
 )
+
+internal data class GradeActivity(val module: String, val instanceId: Long)
+
+internal val GradeItem.activity: GradeActivity?
+    get() = if (type == "mod" && module.isNotBlank()) activityInstanceId?.let { GradeActivity(module, it) } else null
+
+internal val Deadline.gradeActivity: GradeActivity?
+    get() = (assignment?.id ?: event?.instanceId ?: activity?.instanceId)
+        ?.takeIf { it > 0 }?.let { GradeActivity(module, it) }
+
+internal val GradeItem.scoreText: String
+    get() = if ('<' in grade || '&' in grade) Jsoup.parseBodyFragment(grade).text() else grade.trim()
+
+internal fun String.isPublishedGrade() = isNotBlank() && this != "-"
+
+internal data class ActivityGrade(val name: String, val score: String, val primary: Boolean)
+
+internal fun CourseGradeReport.activityGrades(): Map<GradeActivity, List<ActivityGrade>> =
+    items.mapNotNull { item ->
+        val activity = item.activity ?: return@mapNotNull null
+        val score = item.scoreText
+        if (!score.isPublishedGrade()) return@mapNotNull null
+        activity to ActivityGrade(item.name, score, item.itemNumber == 0)
+    }.groupBy({ it.first }, { it.second }).mapValues { (_, grades) ->
+        grades.firstOrNull(ActivityGrade::primary)?.let(::listOf) ?: grades
+    }
 
 internal fun CourseGradeReport.rows(): List<GradeReportRow> = buildList {
     val rootId = items.firstOrNull { it.type == "course" }?.categoryInstanceId
@@ -101,7 +129,8 @@ internal fun CourseGradeReport.toJson(): JSONObject = JSONObject()
         JSONObject().put("id", item.id).put("name", item.name).put("type", item.type).put("module", item.module)
             .put("grade", item.grade).put("range", item.range).put("percentage", item.percentage)
             .put("feedback", item.feedback).put("categoryId", item.categoryId)
-            .put("categoryInstanceId", item.categoryInstanceId)
+            .put("categoryInstanceId", item.categoryInstanceId).put("activityInstanceId", item.activityInstanceId)
+            .put("itemNumber", item.itemNumber)
     }))
 
 internal fun JSONObject.toCourseGradeReport(): CourseGradeReport {
@@ -117,6 +146,7 @@ internal fun JSONObject.toCourseGradeReport(): CourseGradeReport {
             item.getLong("id"), item.getString("name"), item.getString("type"), item.getString("module"),
             item.getString("grade"), item.getString("range"), item.getString("percentage"), item.getString("feedback"),
             item.optLong("categoryId").takeIf { it > 0 }, item.optLong("categoryInstanceId").takeIf { it > 0 },
+            item.optLong("activityInstanceId").takeIf { it > 0 }, item.optInt("itemNumber", -1).takeIf { it >= 0 },
         )
     }, Instant.ofEpochSecond(getLong("syncedAt")), categories, optBoolean("hasCategoryMetadata"))
 }

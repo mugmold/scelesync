@@ -19,8 +19,17 @@ internal class DashboardRepository(
         token, current.courses.takingCourses, current.assignments, current.calendarSchedules,
     )
 
-    suspend fun refreshAnnouncements(token: String, current: AnnouncementArchive): AnnouncementArchive {
+    suspend fun refreshCourseDeadlines(token: String, current: DashboardSnapshot, course: Course): DeadlineSyncResult =
+        client.syncDeadlines(
+            token, listOf(course), current.assignments.filter { it.course.id == course.id },
+            current.calendarSchedules.filter { it.courseId == course.id },
+        )
+
+    suspend fun refreshAnnouncements(
+        token: String, current: AnnouncementArchive, checkActive: () -> Unit = {},
+    ): AnnouncementArchive {
         val forum = client.siteNewsForum(token) ?: return AnnouncementArchive()
+        checkActive()
         return current.refresh(forum, client.announcementPage(token, forum, 0))
     }
 

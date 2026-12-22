@@ -134,6 +134,7 @@ internal fun HomeOverview(
                     Text(next.course.title.sceleText(), color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(localDeadline(next.dueAt), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    DueDateChangeLabel(state.dueDateChanges[next.key], next.dueAt, currentTime)
                 }
             } else if (state.syncedAt != null && !state.partial && state.error == null) {
                 FeaturePanel(Modifier.fillMaxWidth()) {
@@ -158,6 +159,7 @@ internal fun HomeOverview(
                 passed = it.dueAt.isBefore(currentTime),
                 modifier = Modifier.animateItem(),
                 submission = state.submissions[it.submissionTarget],
+                dueDateChange = state.dueDateChanges[it.key],
             )
         }
         item(key = "announcements", contentType = "heading") {

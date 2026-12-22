@@ -20,11 +20,14 @@ internal data class DashboardSnapshot(
     val news: AnnouncementArchive = AnnouncementArchive(),
     val announcementsSyncedAt: Instant? = null,
     val dashboardSyncedAt: Instant? = null,
+    val lastFullSyncFailed: Boolean = false,
+    val syncBreakdown: SyncBreakdown? = null,
     val courseOutlines: Map<Long, CourseOutline> = emptyMap(),
     val calendarSchedules: List<CalendarSchedule> = emptyList(),
     val gradeOverview: GradeOverview? = null,
     val gradeReports: Map<Long, CourseGradeReport> = emptyMap(),
     val submissions: Map<SubmissionTarget, SubmissionCheck> = emptyMap(),
+    val dueDateChanges: Map<String, DueDateChange> = emptyMap(),
 )
 
 internal class DashboardCache(private val noBackupDirectory: File, private val onChange: (Long) -> Unit = {}) {
@@ -66,6 +69,11 @@ internal object DashboardSnapshotCodec {
             .put("partial", snapshot.partial)
             .put("announcementsSyncedAt", snapshot.announcementsSyncedAt?.epochSecond)
             .put("allListsSyncedAt", snapshot.dashboardSyncedAt?.epochSecond)
+            .put("lastFullSyncFailed", snapshot.lastFullSyncFailed)
+            .put("syncBreakdown", snapshot.syncBreakdown?.let {
+                JSONObject().put("deadlines", it.deadlines.name).put("courses", it.courses.name)
+                    .put("announcements", it.announcements.name).put("grades", it.grades.name)
+            })
             .put("courses", JSONArray().apply {
                 snapshot.courses.forEach { course ->
                     put(JSONObject().put("id", course.id).put("title", course.title).put("code", course.code)
@@ -84,6 +92,10 @@ internal object DashboardSnapshotCodec {
             .put("gradeOverview", snapshot.gradeOverview?.toJson())
             .put("gradeReports", JSONArray(snapshot.gradeReports.map { (courseId, report) ->
                 report.toJson().put("courseId", courseId)
+            }))
+            .put("dueDateChanges", JSONArray(snapshot.dueDateChanges.map { (key, change) ->
+                JSONObject().put("key", key).put("previous", change.previous.epochSecond)
+                    .put("current", change.current.epochSecond).put("seenAt", change.seenAt.epochSecond)
             }))
             .put("submissions", JSONArray(snapshot.submissions.map { (target, check) ->
                 JSONObject().put("course", target.courseId).put("module", target.module).put("instance", target.instanceId)
@@ -143,6 +155,10 @@ internal object DashboardSnapshotCodec {
             news = news ?: AnnouncementArchive(),
             announcementsSyncedAt = if (news != null) readSection { epoch("announcementsSyncedAt") } else null,
             dashboardSyncedAt = if (workComplete && news != null) readSection { epoch("allListsSyncedAt") } else null,
+            lastFullSyncFailed = optBoolean("lastFullSyncFailed"),
+            syncBreakdown = optJSONObject("syncBreakdown")?.let {
+                SyncBreakdown(it.syncStatus("deadlines"), it.syncStatus("courses"), it.syncStatus("announcements"), it.syncStatus("grades"))
+            },
             courseOutlines = outlines.orEmpty(),
             calendarSchedules = if (outlines != null) calendar.orEmpty() else emptyList(),
             gradeOverview = readSection { optJSONObject("gradeOverview")?.toGradeOverview() },
@@ -154,6 +170,15 @@ internal object DashboardSnapshotCodec {
                     readSection { row.toCourseGradeReport() }?.let { put(id, it) }
                 }
             },
+            dueDateChanges = readSection {
+                optionalArray("dueDateChanges").objects().associate { row ->
+                    row.getString("key") to DueDateChange(
+                        Instant.ofEpochSecond(row.getLong("previous")),
+                        Instant.ofEpochSecond(row.getLong("current")),
+                        Instant.ofEpochSecond(row.getLong("seenAt")),
+                    )
+                }
+            }.orEmpty(),
             submissions = readSection {
                 optionalArray("submissions").objects().mapNotNull { row ->
                     val course = row.getLong("course")
@@ -169,6 +194,9 @@ internal object DashboardSnapshotCodec {
             }.orEmpty(),
         )
     }
+
+    private fun JSONObject.syncStatus(key: String): SyncSectionStatus =
+        SyncSectionStatus.entries.firstOrNull { it.name == optString(key) } ?: SyncSectionStatus.NotChecked
 
     private fun JSONObject.optionalArray(key: String): JSONArray = if (isNull(key)) JSONArray() else getJSONArray(key)
 

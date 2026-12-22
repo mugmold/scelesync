@@ -43,18 +43,21 @@ import kotlinx.coroutines.delay
 private val RetryHintDuration = 20.seconds
 private const val SyncSuccessDurationMs = 800L
 
-private enum class SyncIcon { Refresh, Syncing, Success }
+internal enum class SyncIcon { Refresh, Syncing, Success }
+
+internal data class SyncButtonPresentation(
+    val icon: SyncIcon,
+    val highlighted: Boolean,
+    val showRetryCaption: Boolean,
+)
 
 @Composable
-internal fun SyncButton(
+internal fun rememberSyncButtonPresentation(
     syncing: Boolean,
     needsRetry: Boolean,
     retryHintAt: TimeMark?,
-    onRefresh: () -> Unit,
-    @StringRes refreshLabel: Int = R.string.refresh,
     marksCompletion: Boolean = true,
-    enabled: Boolean = true,
-) {
+): SyncButtonPresentation {
     val highlighted = needsRetry && retryHintAt != null
     var showRetryCaption by remember(highlighted, retryHintAt) {
         mutableStateOf(highlighted && retryHintAt.elapsedNow() < RetryHintDuration)
@@ -84,6 +87,38 @@ internal fun SyncButton(
         }
     }
 
+    return SyncButtonPresentation(
+        icon = when {
+            syncing -> SyncIcon.Syncing
+            syncJustSucceeded -> SyncIcon.Success
+            else -> SyncIcon.Refresh
+        },
+        highlighted = highlighted,
+        showRetryCaption = showRetryCaption && !syncing,
+    )
+}
+
+@Composable
+internal fun SyncButton(
+    syncing: Boolean,
+    needsRetry: Boolean,
+    retryHintAt: TimeMark?,
+    onRefresh: () -> Unit,
+    @StringRes refreshLabel: Int = R.string.refresh,
+    marksCompletion: Boolean = true,
+    enabled: Boolean = true,
+) {
+    SyncButton(rememberSyncButtonPresentation(syncing, needsRetry, retryHintAt, marksCompletion), onRefresh, refreshLabel, enabled)
+}
+
+@Composable
+internal fun SyncButton(
+    presentation: SyncButtonPresentation,
+    onRefresh: () -> Unit,
+    @StringRes refreshLabel: Int = R.string.refresh,
+    enabled: Boolean = true,
+) {
+    val highlighted = presentation.highlighted
     val colors = MaterialTheme.colorScheme
     val syncBackground by animateColorAsState(
         if (highlighted) {
@@ -95,9 +130,9 @@ internal fun SyncButton(
     )
     Surface(
         onClick = onRefresh,
-        enabled = enabled && !syncing,
+        enabled = enabled && presentation.icon != SyncIcon.Syncing,
         shape = CircleShape,
-        color = if (syncJustSucceeded) colors.surface else syncBackground,
+        color = if (presentation.icon == SyncIcon.Success) colors.surface else syncBackground,
     ) {
         Row(
             Modifier.padding(12.dp),
@@ -105,11 +140,7 @@ internal fun SyncButton(
         ) {
             val tint = if (highlighted) colors.primary else colors.onSurface
             Crossfade(
-                targetState = when {
-                    syncing -> SyncIcon.Syncing
-                    syncJustSucceeded -> SyncIcon.Success
-                    else -> SyncIcon.Refresh
-                },
+                targetState = presentation.icon,
                 modifier = Modifier.size(24.dp),
                 animationSpec = tween(180),
                 label = "sync icon",
@@ -129,7 +160,7 @@ internal fun SyncButton(
                 }
             }
             AnimatedVisibility(
-                visible = showRetryCaption && !syncing,
+                visible = presentation.showRetryCaption,
                 enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
                 exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
             ) {

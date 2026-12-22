@@ -14,26 +14,37 @@ import app.scelesync.data.SceleException
 import app.scelesync.data.SceleFailure
 import app.scelesync.data.SubmissionCheck
 import app.scelesync.data.SubmissionStatus
+import app.scelesync.data.SyncBreakdown
+import app.scelesync.data.SyncSectionStatus
 import app.scelesync.data.canTrackPersonalWork
 import app.scelesync.data.courseDeadlines
+import app.scelesync.data.courseSyncStatus
+import app.scelesync.data.hasDifferentStudentRoster
 import app.scelesync.data.isFresh
 import app.scelesync.data.refreshCourseAccess
 import app.scelesync.data.stopsFurtherSync
 import app.scelesync.data.submissionTarget
 import app.scelesync.data.syncDeadlines
+import app.scelesync.data.syncStatus
 import app.scelesync.data.takingCourses
 import app.scelesync.data.withCourses
+import app.scelesync.data.withDueDateChangesFrom
 import app.scelesync.data.withDeadlines
 import app.scelesync.data.withSubmissionExtension
+import app.scelesync.data.withoutSubmitted
 import app.scelesync.widget.refreshDeadlineWidgets
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal data class UpdateSettings(
@@ -44,6 +55,7 @@ internal data class UpdateSettings(
     val reminderWindows: Set<ReminderWindow>,
     val discussionWindows: Set<ReminderWindow>,
     val mutedCourseIds: Set<Long>,
+    val quietHours: QuietHours,
 ) {
     val enabled get() = generation != null
     val notificationsActive get() = enabled && systemAllowed
@@ -70,6 +82,12 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             discussionWindows = preferences.getStringSet(DISCUSSION_WINDOWS, null)?.let { saved ->
                 DiscussionReminderWindows.filterTo(linkedSetOf()) { it.name in saved }
             } ?: DiscussionReminderWindows,
+            quietHours = QuietHours(
+                enabled = preferences.getBoolean(QUIET_ENABLED, false),
+                start = LocalTime.ofSecondOfDay(preferences.getLong(QUIET_START, 22 * 3600L).coerceIn(0, 86_399)),
+                end = LocalTime.ofSecondOfDay(preferences.getLong(QUIET_END, 7 * 3600L).coerceIn(0, 86_399)),
+                allowUrgentReminders = preferences.getBoolean(QUIET_URGENT, false),
+            ),
             mutedCourseIds = preferences.getStringSet(MUTED_COURSES, null).orEmpty().mapNotNullTo(HashSet(), String::toLongOrNull),
         )
     )
@@ -109,7 +127,10 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
     fun refreshPermission() {
         val previous = settings.value
         val allowed = notifications.allowed()
-        if (allowed == previous.systemAllowed) return
+        if (allowed == previous.systemAllowed) {
+            if (allowed) scheduleQuietSummary()
+            return
+        }
 
         mutableSettings.value = previous.copy(systemAllowed = allowed)
         if (allowed) schedule()
@@ -135,6 +156,18 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         preferences.edit { putBoolean(SHOW_GRADES, show) }
         mutableSettings.value = settings.value.copy(showGradeValues = show)
         if (!show) notifications.clearGrades()
+    }
+
+    fun setQuietHours(quietHours: QuietHours) {
+        if (settings.value.quietHours == quietHours) return
+        preferences.edit {
+            putBoolean(QUIET_ENABLED, quietHours.enabled)
+            putLong(QUIET_START, quietHours.start.toSecondOfDay().toLong())
+            putLong(QUIET_END, quietHours.end.toSecondOfDay().toLong())
+            putBoolean(QUIET_URGENT, quietHours.allowUrgentReminders)
+        }
+        mutableSettings.value = settings.value.copy(quietHours = quietHours)
+        scheduleQuietSummary()
     }
 
     fun setReminders(enabled: Boolean) {
@@ -175,7 +208,11 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         accountId: Long,
         markAllRead: Boolean = false,
         isCurrentAccount: () -> Boolean = { true },
-    ) = inbox.load(accountId, markAllRead, isCurrentAccount)
+    ) {
+        inbox.load(accountId, markAllRead, isCurrentAccount)
+        if (!isCurrentAccount()) return
+        if (markAllRead) notifications.clearQuietSummary() else scheduleQuietSummary()
+    }
 
     suspend fun markInboxEntryRead(accountId: Long, id: String, isCurrentAccount: () -> Boolean) =
         inbox.markRead(accountId, id, isCurrentAccount)
@@ -188,10 +225,13 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         }
     }
 
-    fun reconcileForegroundReminders(before: DashboardSnapshot, after: DashboardSnapshot, work: DeadlineSyncResult) {
+    fun reconcileForegroundReminders(
+        before: DashboardSnapshot, after: DashboardSnapshot, work: DeadlineSyncResult, courseId: Long? = null,
+    ) {
         if (!settings.value.enabled || !settings.value.reminders) return
         val enrolled = after.courses.takingCourses.mapTo(HashSet()) { it.id }
-        reconcileReminderSchedules(before, after, enrolled, work.verifiedScopes(enrolled))
+        val verified = work.verifiedScopes(if (courseId == null) enrolled else setOf(courseId))
+        reconcileReminderSchedules(before, after, enrolled, verified)
     }
 
     fun reconcileCourseReminderAccess(before: DashboardSnapshot, after: DashboardSnapshot, courseId: Long) {
@@ -226,6 +266,54 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         if (!canRun(generation)) return
 
         scheduler.scheduleSync(generation)
+        scheduleQuietSummary()
+    }
+
+    private fun scheduleQuietSummary() {
+        val generation = settings.value.generation ?: return
+        if (!canRun(generation) || history.value.none { it.unread && it.quietUpdate?.generation == generation }) return
+
+        val now = ZonedDateTime.now()
+        scheduler.scheduleQuietSummary(generation, settings.value.quietHours.endsAfter(now) ?: now.toInstant())
+    }
+
+    suspend fun deliverQuietSummary(generation: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        try {
+            snapshotLock.withLock { summarizeQuietInbox(generation) }
+        } catch (_: LocalStorageException) {
+            false
+        }
+    }
+
+    private suspend fun summarizeQuietInbox(generation: String): Boolean {
+        if (!canRun(generation)) return true
+        val session = app.sessions.read() ?: return true
+        val accountId = session.accountId ?: return true
+        val snapshot = app.dashboardCache.read(session)
+        val courses = snapshot?.courses?.takingCourses?.mapTo(HashSet(), Course::id)
+        val deadlines = snapshot?.let {
+            it.deadlinesWithExtensions().withoutSubmitted(it.submissions).associateBy(Deadline::key)
+        }
+        var complete = true
+        inbox.summarizeQuietUpdates(accountId, generation) { entries ->
+            if (!canRun(generation)) return@summarizeQuietUpdates false
+            val now = ZonedDateTime.now()
+            val current = settings.value
+            val quietEnd = current.quietHours.endsAfter(now)
+            if (quietEnd != null) {
+                scheduler.scheduleQuietSummary(generation, quietEnd)
+                return@summarizeQuietUpdates false
+            }
+
+            val instant = now.toInstant()
+            val unread = entries.filter { entry ->
+                (courses == null || entry.quietUpdate?.courseId in courses) &&
+                    entry.needsQuietSummary(instant, current.mutedCourseIds, current.reminders, deadlines, current::windowsFor)
+            }
+            complete = unread.isEmpty() || notifications.postQuietSummary(generation, unread.size, unread.last().id)
+            complete
+        }
+        return complete
     }
 
     suspend fun clearAccount() {
@@ -259,6 +347,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
                 }
                 true
             } else {
+                if (!remindersOnly) recordEarlySyncFailure(generation)
                 false
             }
         } catch (_: LocalStorageException) {
@@ -278,6 +367,25 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         if (!canRun(generation)) throw UpdatesPaused()
     }
 
+    private suspend fun recordEarlySyncFailure(generation: String) {
+        if (!canRun(generation)) return
+        try {
+            val session = app.sessions.read() ?: return
+            val snapshot = app.dashboardCache.read(session) ?: return
+            requireEnabled(generation)
+            val breakdown = SyncBreakdown(courses = SyncSectionStatus.Failed)
+            if (snapshot.lastFullSyncFailed && snapshot.syncBreakdown == breakdown) return
+
+            val failed = snapshot.copy(lastFullSyncFailed = true, syncBreakdown = breakdown)
+            app.dashboardCache.write(failed)
+            mutableRun.value = run.value.copy(result = SavedUpdate(session.token, failed))
+        } catch (_: LocalStorageException) {
+            // keep the last saved sync timestamp if the failure cannot be recorded
+        } catch (_: UpdatesPaused) {
+            // the user turned off background sync while reading its state
+        }
+    }
+
     private suspend fun syncSnapshot(generation: String, remindersOnly: Boolean): Boolean {
         val session = app.sessions.read() ?: return true
         val token = session.token
@@ -290,7 +398,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         val client = app.client
         requireEnabled(generation)
         val account = saved?.account ?: client.account(token)
-        inbox.load(account.id)
+        loadInbox(account.id)
         val before = saved ?: DashboardSnapshot(account, emptyList(), emptyList(), null, partial = false)
         val now = Instant.now()
         val cachedWork = before.syncedAt.isFresh(now) && !before.partial
@@ -310,6 +418,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         val changes = mutableListOf<SceleUpdate>()
         var retry = false
         var blocked = false
+        var deadlineStatus = SyncSectionStatus.Updated
 
         val verified = if (workFresh) {
             verifiedDeadlineScopes(studentIds, studentIds, studentIds)
@@ -321,8 +430,20 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             snapshot = snapshot.withDeadlines(work)
             retry = work.partial
             blocked = work.error?.failure.stopsFurtherSync()
+            deadlineStatus = work.syncStatus()
             work.verifiedScopes(studentIds)
         }
+        val lists = if (blocked) null else refreshBackgroundDashboardLists(
+            app.dashboard, client, token, snapshot, now,
+            checkActive = { requireEnabled(generation) },
+            refreshGradeOverview = courses.hasDifferentStudentRoster(before.courses),
+        )
+        if (lists != null) {
+            snapshot = lists.snapshot
+            retry = retry || lists.retry
+            blocked = lists.blocked
+        }
+
         if (settings.value.reminders) reconcileReminderSchedules(before, snapshot, studentIds, verified)
         val verifiedForUpdates = verified.filterTo(HashSet()) { it.courseId in eligible }
         if (verifiedForUpdates.isNotEmpty()) {
@@ -358,11 +479,38 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         }
         requireEnabled(generation)
         notifications.reconcileGrades(studentIds, grades?.verified.orEmpty(), grades?.deniedCourses.orEmpty())
+        val breakdown = SyncBreakdown(
+            deadlines = deadlineStatus,
+            courses = courseSyncStatus(
+                SyncSectionStatus.Updated,
+                if (courses.isEmpty()) emptyList() else listOf(lists?.courses ?: SyncSectionStatus.NotChecked),
+            ),
+            announcements = lists?.announcements ?: SyncSectionStatus.NotChecked,
+            grades = SyncSectionStatus.aggregate(listOf(
+                lists?.gradeOverview ?: SyncSectionStatus.NotChecked,
+                grades?.status ?: SyncSectionStatus.NotChecked,
+            )),
+        )
+        val complete = breakdown.complete
+        val fullSyncTime = if (complete && (snapshot != before || before.lastFullSyncFailed || before.dashboardSyncedAt == null)) {
+            Instant.now()
+        } else {
+            before.dashboardSyncedAt
+        }
+        snapshot = snapshot.copy(
+            dashboardSyncedAt = fullSyncTime, lastFullSyncFailed = !complete, syncBreakdown = breakdown.takeUnless { complete },
+        )
+            .withDueDateChangesFrom(before)
         if (snapshot != before) {
             withContext(NonCancellable) {
                 app.dashboardCache.write(snapshot)
                 mutableRun.value = run.value.copy(result = SavedUpdate(token, snapshot))
                 if (before.courses.any { it.id !in enrolled }) app.readerCache.retainCourses(account.id, enrolled)
+                for (course in lists?.verifiedOutlines.orEmpty()) {
+                    val readable = snapshot.courseOutlines[course]?.readableModuleIds.orEmpty()
+                    app.courseContent.retainActivities(account.id, course, readable)
+                    reconcileCourseReminderAccess(before, snapshot, course)
+                }
             }
         }
 
@@ -370,8 +518,9 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             requireEnabled(generation)
             notifications.reconcileDeadlines(
                 baseline.removedDeadlineKeysFrom(previousBaseline), baseline.changedOpeningTimesFrom(previousBaseline),
+                changes.filterIsInstance<SceleUpdate.DeadlineChanged>().mapTo(HashSet(), SceleUpdate.DeadlineChanged::key),
             )
-            deliver(account.id, generation, changes)
+            deliver(account.id, generation, changes.combineActivityUpdates())
             if (baseline != previousBaseline) baselineStore.write(generation, baseline)
         }
         return !retry
@@ -390,7 +539,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         requireEnabled(generation)
         withContext(NonCancellable) {
             if (result.statuses != snapshot.submissions) {
-                val saved = snapshot.copy(submissions = result.statuses)
+                val saved = snapshot.copy(submissions = result.statuses).withDueDateChangesFrom(snapshot)
                 app.dashboardCache.write(saved)
                 mutableRun.value = run.value.copy(result = SavedUpdate(token, saved))
             }
@@ -409,9 +558,13 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             }
             val reminder = (update as? SceleUpdate.DeadlineReminder)?.delivery
             val inboxId = UUID.randomUUID().toString()
-            val message = notifications.post(update, generation, settings.value.showGradeValues, inboxId) ?: throw UpdatesPaused()
             val postedAt = Instant.now()
-            inbox.append(accountId, InboxEntry(inboxId, postedAt, message, reminder?.copy(postedAt = postedAt)))
+            val current = settings.value
+            val alert = current.quietHours.allowsAlert(postedAt.atZone(ZoneId.systemDefault()), reminder?.dueAt)
+            val message = notifications.deliver(update, generation, current.showGradeValues, inboxId, alert) ?: throw UpdatesPaused()
+            val quiet = if (alert) null else QuietInboxUpdate(generation, update.courseId)
+            inbox.append(accountId, InboxEntry(inboxId, postedAt, message, reminder?.copy(postedAt = postedAt), quietUpdate = quiet))
+            if (quiet != null) scheduleQuietSummary()
         }
     }
 
@@ -460,6 +613,10 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         private const val DEADLINE_REMINDERS = "deadline_reminders"
         private const val REMINDER_WINDOWS = "reminder_windows"
         private const val DISCUSSION_WINDOWS = "discussion_reminder_windows"
+        private const val QUIET_ENABLED = "quiet_hours_enabled"
+        private const val QUIET_START = "quiet_hours_start"
+        private const val QUIET_END = "quiet_hours_end"
+        private const val QUIET_URGENT = "quiet_hours_urgent"
         private const val MUTED_COURSES = "muted_courses"
     }
 }

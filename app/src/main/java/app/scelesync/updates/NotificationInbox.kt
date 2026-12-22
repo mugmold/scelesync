@@ -1,5 +1,6 @@
 package app.scelesync.updates
 
+import app.scelesync.data.Deadline
 import app.scelesync.data.EncryptedFile
 import java.io.File
 import java.time.Duration
@@ -16,12 +17,15 @@ internal data class InboxMessage(val title: String, val body: String, val destin
 
 internal enum class InboxCategory { Deadlines, Reminders, Grades }
 
+internal data class QuietInboxUpdate(val generation: String, val courseId: Long)
+
 internal data class InboxEntry(
     val id: String,
     val postedAt: Instant,
     val message: InboxMessage,
     val reminder: ReminderDelivery? = null,
     val unread: Boolean = true,
+    val quietUpdate: QuietInboxUpdate? = null,
 ) {
     val category: InboxCategory
         get() = when {
@@ -39,6 +43,24 @@ internal fun List<InboxEntry>.readEntry(id: String): List<InboxEntry> =
 
 internal fun List<InboxEntry>.readAllEntries(): List<InboxEntry> =
     if (none(InboxEntry::unread)) this else map { if (it.unread) it.copy(unread = false) else it }
+
+internal fun InboxEntry.needsQuietSummary(
+    now: Instant,
+    mutedCourses: Set<Long>,
+    remindersEnabled: Boolean,
+    deadlines: Map<String, Deadline>?,
+    selectedWindows: (String) -> Set<ReminderWindow>,
+): Boolean {
+    if (!unread || quietUpdate == null || quietUpdate.courseId in mutedCourses) return false
+
+    val delivery = reminder ?: return true
+    if (!remindersEnabled || delivery.dueAt <= now) return false
+    if (deadlines == null) return true
+
+    val current = deadlines[delivery.deadlineKey] ?: return false
+    return current.dueAt == delivery.dueAt && current.opensAt?.isAfter(now) != true &&
+        delivery.window in selectedWindows(current.module)
+}
 
 internal class NotificationInbox(private val directory: File) {
     private val legacy = EncryptedFile(File(directory, "scele-notification-inbox"))
@@ -77,6 +99,21 @@ internal class NotificationInbox(private val directory: File) {
         if (updated != current) write(accountId, updated)
     }
 
+    suspend fun summarizeQuietUpdates(
+        accountId: Long,
+        generation: String,
+        sendSummary: (List<InboxEntry>) -> Boolean,
+    ) = lock.withLock {
+        loadLocked(accountId, Instant.now())
+        val current = entries.value
+        val pending = current.filter { it.quietUpdate?.generation == generation }
+        if (pending.isEmpty() || !sendSummary(pending)) return@withLock
+
+        write(accountId, current.map {
+            if (it.quietUpdate?.generation == generation) it.copy(quietUpdate = null) else it
+        })
+    }
+
     suspend fun reset() = lock.withLock {
         owner = null
         entries.value = emptyList()
@@ -109,6 +146,7 @@ internal class NotificationInbox(private val directory: File) {
 internal fun InboxEntry.toJson() = JSONObject()
     .put("id", id).put("postedAt", postedAt.epochSecond)
     .put("unread", unread)
+    .put("quietGeneration", quietUpdate?.generation).put("quietCourse", quietUpdate?.courseId)
     .put("title", message.title).put("body", message.body)
     .put("deadlineKey", message.destination.deadlineKey).put("courseId", message.destination.courseId)
     .put("reminderDue", reminder?.dueAt?.epochSecond).put("reminderWindow", reminder?.window?.name)
@@ -123,5 +161,8 @@ internal fun JSONObject.inboxEntry(): InboxEntry {
     return InboxEntry(
         getString("id"), postedAt, InboxMessage(getString("title"), getString("body"), destination),
         reminder, unread = optBoolean("unread"),
+        quietUpdate = (opt("quietGeneration") as? String)?.let { generation ->
+            optLong("quietCourse").takeIf { it > 0 }?.let { QuietInboxUpdate(generation, it) }
+        },
     )
 }

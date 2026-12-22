@@ -1,10 +1,22 @@
 package app.scelesync.ui
 
+import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AgendaWeekRangeTest {
+    @Test
+    fun agendaKeepsDateTargetsWideEnoughInCompactAndSplitWindows() {
+        assertEquals(7, agendaDayColumns(348.dp))
+        assertEquals(4, agendaDayColumns(347.dp))
+        assertEquals(4, agendaDayColumns(288.dp))
+        assertEquals(4, agendaDayColumns(198.dp))
+        assertEquals(3, agendaDayColumns(197.dp))
+        assertEquals(2, agendaDayColumns(120.dp))
+        assertEquals(1, agendaDayColumns(48.dp))
+    }
+
     @Test
     fun capsBothEndsAndClampsSelectionInPartialWeeks() {
         val today = LocalDate.of(2026, 12, 22)

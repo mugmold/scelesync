@@ -4,6 +4,7 @@ import app.scelesync.data.CalendarSchedule
 import app.scelesync.data.Course
 import app.scelesync.data.CourseGradeReport
 import app.scelesync.data.Deadline
+import app.scelesync.data.GradeActivity
 import app.scelesync.data.GradeCategory
 import app.scelesync.data.GradeItem
 import java.time.Instant
@@ -23,26 +24,79 @@ class UpdateBaselineTest {
     fun firstDeadlineSyncIsQuietAndUpdatesAreReportedOnce() {
         val existing = deadline("activity-1", now.plusSeconds(300))
         val historical = deadline("activity-3", now.minusSeconds(6000))
-        val (baseline, initial) = UpdateBaseline().checkDeadlines(listOf(existing, historical), assignments)
+        val (baseline, initial) = UpdateBaseline().checkDeadlines(listOf(existing, historical), assignments, now)
         assertTrue(initial.isEmpty())
 
         val moved = existing.copy(dueAt = now.plusSeconds(600))
         val added = deadline("activity-2", now.plusSeconds(1200))
         val corrected = historical.copy(dueAt = now.minusSeconds(3000))
         val latest = listOf(moved, added, corrected)
-        val (updated, changes) = baseline.checkDeadlines(latest, assignments)
+        val (updated, changes) = baseline.checkDeadlines(latest, assignments, now)
         assertEquals(latest.map(Deadline::key), changes.map(SceleUpdate.DeadlineChanged::key))
         assertEquals(listOf(added.key), changes.filter(SceleUpdate.DeadlineChanged::isNew).map(SceleUpdate.DeadlineChanged::key))
-        assertTrue(updated.checkDeadlines(latest, assignments).second.isEmpty())
+        assertTrue(updated.checkDeadlines(latest, assignments, now).second.isEmpty())
+    }
+
+    @Test
+    fun newlyVisibleHistoricalActivityOnlyAlertsForItsPublishedGrade() {
+        val exam = deadline("activity-7", now.minusSeconds(60)).copy(module = "quiz")
+        val scope = setOf(DeadlineScope(course.id, DeadlineSource.QUIZ))
+        val grade = grade(17, "Exam", "85").copy(module = "quiz", activityInstanceId = 7, itemNumber = 0)
+        val existing = UpdateBaseline().checkDeadlines(emptyList(), scope, now).first
+            .checkGrades(course.id, course.title, report(grade)).first
+        val (hidden, hiddenUpdates) = existing.checkGrades(course.id, course.title, report())
+        assertEquals(GradeChange.HIDDEN, hiddenUpdates.single().kind)
+
+        val (recorded, deadlines) = hidden.checkDeadlines(listOf(exam), scope, now)
+        val (updated, grades) = recorded.checkGrades(course.id, course.title, report(grade))
+        assertTrue(deadlines.isEmpty())
+        assertEquals(GradeChange.NEW, grades.single().kind)
+        assertEquals("85", grades.single().score)
+        assertTrue(updated.checkGrades(course.id, course.title, report(grade)).second.isEmpty())
+        assertTrue(updated.checkDeadlines(listOf(exam.copy(dueAt = now.plusSeconds(60))), scope, now).second.isNotEmpty())
+    }
+
+    @Test
+    fun sameActivityPairsItsGradeAndDeadlineInOneUpdate() {
+        val identity = GradeActivity("quiz", 7)
+        val deadline = SceleUpdate.DeadlineChanged(
+            "activity-55", "Exam", course.title, now.plusSeconds(60),
+            isNew = true, courseId = course.id, activity = identity,
+        )
+        val grade = SceleUpdate.GradeChanged(course.id, 17, "Exam", "85", course.title, activity = identity)
+        val otherCourseGrade = grade.copy(courseId = 90)
+        val sameTitleUnrelated = grade.copy(itemId = 18, activity = GradeActivity("quiz", 9))
+        val hidden = grade.copy(kind = GradeChange.HIDDEN, score = null)
+
+        assertEquals(listOf(grade.copy(deadline = deadline)), listOf(deadline, grade).combineActivityUpdates())
+        assertEquals(listOf(deadline, otherCourseGrade, sameTitleUnrelated, hidden),
+            listOf(deadline, otherCourseGrade, sameTitleUnrelated, hidden).combineActivityUpdates())
+    }
+
+    @Test
+    fun verifiedMainActivityGradeSupersedesComponentAlertsEvenWithoutACategory() {
+        val main = grade(17, "Exam", "-").copy(module = "quiz", activityInstanceId = 7, itemNumber = 0)
+        val part = main.copy(id = 18, name = "Part A", grade = "20", itemNumber = 1)
+        val baseline = UpdateBaseline().checkGrades(course.id, course.title, report(main, part)).first
+        val publishedMain = main.copy(grade = "80")
+
+        val (_, changes) = baseline.checkGrades(course.id, course.title, report(publishedMain, part.copy(grade = "21")))
+        assertEquals(listOf(main.id), changes.map(SceleUpdate.GradeChanged::itemId))
+        val (published, replaced) = baseline.checkGrades(course.id, course.title, report(publishedMain))
+        assertEquals(listOf(main.id), replaced.map(SceleUpdate.GradeChanged::itemId))
+
+        val fallback = published.checkGrades(course.id, course.title, report(main, part)).second
+        assertEquals("Exam · Part A", fallback.single { it.itemId == part.id }.title)
+        assertEquals(GradeChange.HIDDEN, fallback.single { it.itemId == main.id }.kind)
     }
 
     @Test
     fun openingOrEditingDeadlineContentDoesNotRepeatNotification() {
         val existing = deadline("activity-1", now.plusSeconds(300))
-        val (baseline, _) = UpdateBaseline().checkDeadlines(listOf(existing), assignments)
+        val (baseline, _) = UpdateBaseline().checkDeadlines(listOf(existing), assignments, now)
         val edited = existing.copy(updatedAt = now.plusSeconds(10))
-        assertTrue(baseline.checkDeadlines(listOf(edited), assignments).second.isEmpty())
-        assertTrue(baseline.checkDeadlines(emptyList(), assignments).second.isEmpty())
+        assertTrue(baseline.checkDeadlines(listOf(edited), assignments, now).second.isEmpty())
+        assertTrue(baseline.checkDeadlines(emptyList(), assignments, now).second.isEmpty())
     }
 
     @Test
@@ -53,13 +107,13 @@ class UpdateBaselineTest {
         val entry = Deadline(
             "calendar-0-1", event.title, course, event.module, requireNotNull(event.dueAt), null, event = event,
         )
-        val (baseline, _) = UpdateBaseline().checkDeadlines(listOf(entry), calendar)
+        val (baseline, _) = UpdateBaseline().checkDeadlines(listOf(entry), calendar, now)
         val withOutline = entry.copy(title = "Course survey")
-        assertTrue(baseline.checkDeadlines(listOf(withOutline), calendar).second.isEmpty())
+        assertTrue(baseline.checkDeadlines(listOf(withOutline), calendar, now).second.isEmpty())
 
         val renamed = entry.copy(event = event.copy(title = "Revised course survey closes"))
-        assertEquals(listOf(SceleUpdate.DeadlineChanged(entry.key, entry.title, course.title, entry.dueAt, titleChanged = true, courseId = course.id)),
-            baseline.checkDeadlines(listOf(renamed), calendar).second)
+        assertEquals(listOf(SceleUpdate.DeadlineChanged(entry.key, entry.title, course.title, entry.dueAt, titleChanged = true, courseId = course.id, activity = GradeActivity("feedback", 7))),
+            baseline.checkDeadlines(listOf(renamed), calendar, now).second)
     }
 
     @Test
@@ -76,7 +130,7 @@ class UpdateBaselineTest {
         assertEquals(listOf(SceleUpdate.DeadlineChanged(quiz.key, quiz.title, course.title, movedQuiz.dueAt, previousDueAt = quiz.dueAt, courseId = course.id)), changes)
         assertEquals(assignments.associateWith { now } + quizzes.associateWith { later }, partial.verifiedDeadlinesAt)
 
-        val restored = partial.checkDeadlines(listOf(assignment, movedQuiz), verified)
+        val restored = partial.checkDeadlines(listOf(assignment, movedQuiz), verified, now)
         assertTrue(restored.second.isEmpty())
     }
 
@@ -85,12 +139,12 @@ class UpdateBaselineTest {
         val assignment = deadline("activity-1", now.plusSeconds(300))
         val quiz = deadline("activity-2", now.plusSeconds(600)).copy(module = "quiz")
         val quizzes = setOf(DeadlineScope(course.id, DeadlineSource.QUIZ))
-        val (baseline, _) = UpdateBaseline().checkDeadlines(listOf(assignment, quiz), assignments + quizzes)
+        val (baseline, _) = UpdateBaseline().checkDeadlines(listOf(assignment, quiz), assignments + quizzes, now)
 
-        val (unverified, _) = baseline.checkDeadlines(listOf(quiz), quizzes)
+        val (unverified, _) = baseline.checkDeadlines(listOf(quiz), quizzes, now)
         assertTrue(unverified.removedDeadlineKeysFrom(baseline).isEmpty())
 
-        val (verified, _) = unverified.checkDeadlines(listOf(quiz), assignments + quizzes)
+        val (verified, _) = unverified.checkDeadlines(listOf(quiz), assignments + quizzes, now)
         assertEquals(setOf(assignment.key), verified.removedDeadlineKeysFrom(baseline))
         assertEquals(setOf(quiz.key), verified.retainCourses(emptySet()).removedDeadlineKeysFrom(verified))
     }

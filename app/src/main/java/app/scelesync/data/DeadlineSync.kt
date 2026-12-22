@@ -12,6 +12,12 @@ internal data class DeadlineSyncResult(
     val error: SceleException?,
 )
 
+internal fun DeadlineSyncResult.syncStatus(): SyncSectionStatus = when {
+    !partial -> SyncSectionStatus.Updated
+    assignmentCourses.isNotEmpty() || quizCourses.isNotEmpty() || calendarVerified -> SyncSectionStatus.Partial
+    else -> SyncSectionStatus.Failed
+}
+
 internal fun DeadlineSyncResult.retainSubmissionChecks(
     checks: Map<SubmissionTarget, SubmissionCheck>,
     previousCalendar: List<CalendarSchedule>,
@@ -38,6 +44,17 @@ internal fun DashboardSnapshot.withDeadlines(work: DeadlineSyncResult, now: Inst
         partial = work.partial,
         submissions = work.retainSubmissionChecks(submissions, calendarSchedules),
     )
+
+internal fun DashboardSnapshot.withCourseDeadlines(courseId: Long, work: DeadlineSyncResult): DashboardSnapshot {
+    val localChecks = submissions.filterKeys { it.courseId == courseId }
+    return copy(
+        assignments = assignments.filterNot { it.course.id == courseId } + work.assignments,
+        calendarSchedules = calendarSchedules.filterNot { it.courseId == courseId } + work.calendar,
+        submissions = (submissions - localChecks.keys) + work.retainSubmissionChecks(
+            localChecks, calendarSchedules.filter { it.courseId == courseId },
+        ),
+    )
+}
 
 internal suspend fun SceleClient.syncDeadlines(
     token: String,
@@ -97,3 +114,7 @@ internal fun DashboardSnapshot.withCourses(courses: List<Course>): DashboardSnap
         courseOutlines = courseOutlines.filterKeys { it in enrolled },
     )
 }
+
+
+internal fun List<Course>.hasDifferentStudentRoster(previous: List<Course>): Boolean =
+    takingCourses.mapTo(HashSet(), Course::id) != previous.takingCourses.mapTo(HashSet(), Course::id)

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -56,10 +57,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.scelesync.R
 import app.scelesync.DetailRefresh
 import app.scelesync.SceleUiState
+import app.scelesync.data.GradeActivity
+import app.scelesync.data.activityGrades
+import app.scelesync.data.gradeActivity
 import app.scelesync.data.AssignmentFilters
 import app.scelesync.data.Course
 import app.scelesync.data.CACHE_LIFETIME_SECONDS
-import app.scelesync.data.forActivityDetail
 import app.scelesync.data.DateRange
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.SubmissionTarget
@@ -153,7 +156,10 @@ internal fun SignedInScreen(
     }
     LaunchedEffect(updateDestination) {
         val destination = updateDestination ?: return@LaunchedEffect
-        openUpdate(destination)
+        if (destination.inbox) {
+            showSearch = false
+            showInbox = true
+        } else openUpdate(destination)
         onUpdateOpened()
     }
     ForegroundRefresh(showSearch, enabled = showSearch) {
@@ -216,19 +222,27 @@ internal fun SignedInScreen(
     val activity = courseActivityId?.let(courseActivities::get)?.takeUnless { it.restricted }?.let { selected ->
         selected.copy(dates = activitySchedules[selected.id]?.dates.orEmpty())
     }
+    val courseGradeReport = state.gradeReports[course?.id].takeUnless { course?.isTeaching == true }
+    val courseGrades = remember(courseGradeReport) { courseGradeReport?.activityGrades().orEmpty() }
+    val pickedGrades = remember(picked, state.gradeReports[picked?.course?.id]) {
+        val target = picked?.gradeActivity
+        if (target == null) emptyList() else state.gradeReports[picked.course.id]?.activityGrades()?.get(target).orEmpty()
+    }
     val section = remember(outline, courseSectionId) {
         outline?.sections?.firstOrNull { it.id == courseSectionId && !it.restricted }
     }
     val submissionTarget = if (course?.isTeaching == true) null else
         picked?.submissionTarget ?: course?.let { activity?.submissionTarget(it.id) }
-    val statusFreshAfter = remember(submissionTarget) { Instant.now().minusSeconds(CACHE_LIFETIME_SECONDS) }
     val cachedSubmission = submissionTarget?.let(state.submissions::get)
     val submissionFailed = submissionTarget in state.submissionErrors
-    val activeSubmission = cachedSubmission.forActivityDetail(statusFreshAfter, submissionFailed)
-    val waitingForSubmission = submissionTarget != null && activeSubmission == null && !submissionFailed
+    val waitingForSubmission = submissionTarget != null && cachedSubmission == null && !submissionFailed
     val tracksDeadlineDetails = picked != null ||
         (activity?.type == "assign" || activity?.type == "quiz") && course?.isTeaching != true
-    val deadlineDetailsFailed = tracksDeadlineDetails && (state.error != null || state.partial)
+    val deadlineDetailsFailed = tracksDeadlineDetails && if (course == null) {
+        state.error != null || state.partial
+    } else {
+        course.id in state.courseDeadlineErrors
+    }
     val activityDetailsFailed = (activity != null || section != null) && courseError != null
     val detailNotice: (@Composable () -> Unit)? = when {
         deadlineDetailsFailed -> {
@@ -243,7 +257,8 @@ internal fun SignedInScreen(
                 }
                 LoadNotice(
                     stringResource(label),
-                    { onRefreshDeadlines(true) }, retryEnabled = !state.isSyncing,
+                    { if (course != null) onRefreshCourseOutline(course.id, true) else onRefreshDeadlines(true) },
+                    retryEnabled = !state.isSyncing,
                 )
             }
         }
@@ -275,14 +290,12 @@ internal fun SignedInScreen(
             }
             course != null -> {
                 onRefreshCourseOutline(course.id, false)
-                when {
-                    tracksDeadlineDetails -> onRefreshDeadlines(false)
-                    activity == null && section == null -> onRefresh(false)
-                }
+                if (!course.isTeaching && (activity != null || picked != null)) onRefreshGrades(course.id, false)
             }
             picked != null -> {
                 if (picked.module == "forum" && picked.activity == null) onRefreshCourseOutline(picked.course.id, false)
                 onRefreshDeadlines(false)
+                onRefreshGrades(picked.course.id, false)
             }
             else -> onRefresh(false)
         }
@@ -430,7 +443,7 @@ internal fun SignedInScreen(
                                 activity = activity,
                                 assignment = courseAssignments[activity.id],
                                 dueAt = activitySchedules[activity.id]?.dueAt,
-                                submission = activeSubmission,
+                                submission = cachedSubmission,
                                 extensionDue = cachedSubmission?.extensionDue,
                                 submissionFailed = submissionFailed,
                                 discussionId = courseDiscussionId,
@@ -441,6 +454,7 @@ internal fun SignedInScreen(
                                 fetchCourseReading = fetchCourseReading,
                                 onBack = onBack,
                                 notice = detailNotice,
+                                grades = courseGrades[GradeActivity(activity.type, activity.instanceId)].orEmpty(),
                             )
                         }
                     } else if (course != null && section != null) {
@@ -450,8 +464,8 @@ internal fun SignedInScreen(
                     } else if (picked != null) {
                         key(picked.key) {
                             DashboardDeadlineDetail(
-                                picked, waitingForSubmission, activeSubmission, course != null,
-                                submissionFailed, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack, detailNotice,
+                                picked, waitingForSubmission, cachedSubmission, course != null,
+                                submissionFailed, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack, detailNotice, pickedGrades,
                             )
                         }
                     }
@@ -472,6 +486,41 @@ internal fun SignedInScreen(
                 courseSectionId = null
             }
         }
+        val courseHeader: (LazyListScope.() -> Unit)? = course?.let { openCourse ->
+            val refreshPresentation = key(openCourse.id) {
+                rememberSyncButtonPresentation(
+                    syncing = state.detailRefresh == DetailRefresh.CourseContents(openCourse.id),
+                    needsRetry = courseError != null || openCourse.id in state.courseDeadlineErrors,
+                    retryHintAt = state.retryHintAt,
+                )
+            }
+            val header: LazyListScope.() -> Unit = {
+                val activeList = if (courseMode == CourseMode.CONTENTS) courseContentsList else courseWorkList
+                courseOverviewHeader(
+                    course = openCourse,
+                    mode = courseMode,
+                    listState = activeList,
+                    contentsSyncedAt = outline?.syncedAt.takeUnless { courseError == R.string.error_cache },
+                    muted = openCourse.id in mutedCourseIds,
+                    notificationsActive = notificationsActive,
+                    onBack = onBack,
+                    onModeChange = {
+                        showingCourseDeadlines = it == CourseMode.DEADLINES
+                        deadlineKey = null
+                    },
+                    onOpenSettings = onOpenSettings,
+                    onMute = { onMuteCourse(openCourse.id, it) },
+                ) {
+                    SyncButton(
+                        presentation = refreshPresentation,
+                        onRefresh = { onRefreshCourseOutline(openCourse.id, true) },
+                        refreshLabel = R.string.refresh_course,
+                        enabled = !state.isSyncing,
+                    )
+                }
+            }
+            header
+        }
         Column(Modifier.fillMaxSize()) {
             val browsingAnnouncements = tab == DashboardTab.HOME && showAnnouncements
             val workNeedsRetry = state.error != null || state.partial
@@ -488,7 +537,8 @@ internal fun SignedInScreen(
                     currentTime = now,
                     hasUnreadInbox = hasUnreadInbox,
                     syncedAt = state.dashboardSyncedAt,
-                    needsRetry = workNeedsRetry || newsNeedsRetry || state.courseOutlineErrors.isNotEmpty() || null in state.gradeErrors,
+                    needsRetry = state.lastFullSyncFailed || workNeedsRetry || newsNeedsRetry ||
+                        state.courseOutlineErrors.isNotEmpty() || null in state.gradeErrors,
                 )
             }
             DashboardPager(
@@ -577,8 +627,6 @@ internal fun SignedInScreen(
                             error = courseError,
                             excludedTypes = excludedActivityTypes,
                             onExcludedTypesChange = { excludedActivityTypes = it },
-                            onBack = onBack,
-                            onModeChange = { showingCourseDeadlines = it == CourseMode.DEADLINES },
                             listState = courseContentsList,
                             onOpenActivity = {
                                 courseDiscussionId = null
@@ -587,23 +635,11 @@ internal fun SignedInScreen(
                             },
                             onOpenSection = { courseSectionId = it },
                             activitySchedules = activitySchedules,
+                            grades = courseGrades,
                             submissions = state.submissions,
                             submissionErrors = state.submissionErrors,
                             currentTime = now,
-                            muted = shownCourse.id in mutedCourseIds,
-                            notificationsActive = notificationsActive,
-                            onOpenSettings = onOpenSettings,
-                            onMute = { onMuteCourse(shownCourse.id, it) },
-                            refreshAction = {
-                                SyncButton(
-                                    syncing = state.detailRefresh == DetailRefresh.CourseContents(shownCourse.id),
-                                    needsRetry = courseError != null,
-                                    retryHintAt = state.retryHintAt,
-                                    onRefresh = { onRefreshCourseOutline(shownCourse.id, true) },
-                                    refreshLabel = R.string.refresh_course_contents,
-                                    enabled = !state.isSyncing,
-                                )
-                            },
+                            header = requireNotNull(courseHeader),
                             modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
                         )
                     }
@@ -639,8 +675,13 @@ internal fun SignedInScreen(
                                     val source = if (shownCourse == null) visibleDeadlines else deadlines.filter { it.course.id == shownCourse.id }
                                     source.filterAndSort(filters, now, zone)
                                 }
+                                val listStatus = if (shownCourse == null) state else state.copy(
+                                    error = state.courseDeadlineErrors[shownCourse.id] ?: courseError.takeIf { outline == null },
+                                    partial = false,
+                                    syncedAt = state.syncedAt ?: now.takeIf { shownCourse.id in state.courseDeadlinesSynced },
+                                )
                                 DeadlineList(
-                                    state = state,
+                                    state = listStatus,
                                     deadlines = shown,
                                     listState = if (shownCourse == null) deadlinesList else courseWorkList,
                                     selectedId = picked?.key,
@@ -649,24 +690,14 @@ internal fun SignedInScreen(
                                     groupRecent = filters.range == DateRange.RECENT,
                                     emptyLabel = R.string.no_matching_deadlines,
                                     onSelect = { deadlineKey = it },
+                                    courseHeader = courseHeader.takeIf { shownCourse != null },
                                 ) {
                                     DeadlineControls(
-                                        course = shownCourse,
-                                        courseMode = courseMode,
                                         filters = filters,
-                                        onBack = {
-                                            courseId = null
-                                            deadlineKey = null
-                                        },
-                                        onModeChange = { mode ->
-                                            showingCourseDeadlines = mode == CourseMode.DEADLINES
-                                            deadlineKey = null
-                                        },
                                         onFiltersChange = { update ->
                                             if (shownCourse == null) deadlinesFilters = update else courseDeadlinesFilters = update
                                             deadlineKey = null
                                         },
-                                        showHeading = shownCourse != null,
                                     )
                                 }
                             }
@@ -684,8 +715,8 @@ internal fun SignedInScreen(
                                         } else {
                                             key(picked.key) {
                                                 DashboardDeadlineDetail(
-                                                    picked, waitingForSubmission, activeSubmission, course != null,
-                                                    submissionFailed, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack, detailNotice,
+                                                    picked, waitingForSubmission, cachedSubmission, course != null,
+                                                    submissionFailed, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack, detailNotice, pickedGrades,
                                                 )
                                             }
                                         }

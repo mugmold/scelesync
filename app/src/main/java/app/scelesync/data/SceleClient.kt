@@ -406,15 +406,19 @@ internal class SceleClient(
             row.optLong("userid") == accountId
         } ?: accessDenied()
         val items = report.getJSONArray("gradeitems").objects()
-            .filterNot { it.optBoolean("gradeishidden") || it.optInt("gradeishidden") == 1 }
+            .filterNot { it.isHiddenGrade() }
             .map { row ->
+                val type = row.getString("itemtype")
+                val instance = row.optLong("iteminstance").takeIf { it > 0 }
                 GradeItem(
-                    row.getLong("id"), row.nonBlank("itemname").orEmpty(), row.getString("itemtype"),
+                    row.getLong("id"), row.nonBlank("itemname").orEmpty(), type,
                     row.nonBlank("itemmodule").orEmpty(), row.nonBlank("gradeformatted").orEmpty(),
                     row.nonBlank("rangeformatted").orEmpty(), row.nonBlank("percentageformatted").orEmpty(),
                     row.nonBlank("feedback").orEmpty(),
                     row.optLong("categoryid").takeIf { it > 0 },
-                    row.optLong("iteminstance").takeIf { it > 0 && row.optString("itemtype") in setOf("category", "course") },
+                    instance.takeIf { type == "category" || type == "course" },
+                    activityInstanceId = instance.takeIf { type == "mod" },
+                    itemNumber = row.optInt("itemnumber", -1).takeIf { it >= 0 },
                 )
             }
         val categorized = items.any { it.type == "category" } || items.mapNotNull(GradeItem::categoryId).distinct().size > 1
@@ -674,6 +678,10 @@ internal class SceleClient(
 
     private fun JSONObject.timestamp(key: String): Instant? =
         optLong(key).takeIf { it > 0 }?.let(Instant::ofEpochSecond)
+
+    private fun JSONObject.isHiddenGrade(): Boolean =
+        optBoolean("gradeishidden") || optInt("gradeishidden") == 1 ||
+            optBoolean("gradehiddenbydate") || optInt("gradehiddenbydate") == 1
 
     private fun JSONObject.nonBlank(key: String): String? =
         (opt(key) as? String)?.takeIf(String::isNotBlank)

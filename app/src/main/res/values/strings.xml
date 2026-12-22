@@ -45,7 +45,8 @@
     <string name="course_contents_synced_at">Course contents synced %1$s</string>
     <string name="grades_refresh_failed_cached">Couldn’t refresh grades. Showing grades saved on this device.</string>
     <string name="grades_refresh_failed">Couldn’t load grades. Check your connection and try again.</string>
-    <string name="refresh_course_contents">Refresh course contents</string>
+    <string name="refresh_course">Refresh course</string>
+    <string name="course_deadlines_incomplete">Some deadlines couldn’t be updated. Tap Refresh course to try again.</string>
     <string name="refresh_grade_report">Refresh grade report</string>
     <string name="feed_partial">Some deadlines could not be verified. Saved items may be out of date.</string>
     <string name="no_courses">No enrolled courses found.</string>
@@ -68,9 +69,7 @@
     <string name="agenda_today_label">Today, %1$s</string>
     <string name="notification_settings">Notification settings</string>
     <string name="course_notifications">Course notifications</string>
-    <string name="course_notifications_muted">Muted</string>
-    <string name="course_notifications_on">On</string>
-    <string name="course_notifications_unavailable">On for this course. Notifications are off in settings.</string>
+    <string name="course_notifications_hint">Deadline changes, reminders, and grade updates.</string>
     <string name="search_all_courses">Search all courses</string>
     <string name="clear_search">Clear search</string>
     <plurals name="search_coverage">
@@ -244,8 +243,15 @@
     <string name="sync_status_offline">You’re offline. Saved information is still available.</string>
     <string name="sync_status_running">Sync in progress…</string>
     <string name="sync_status_incomplete">Some information couldn’t be updated. Try syncing again.</string>
-    <string name="sync_status_last_deadlines">Last deadline sync</string>
-    <string name="sync_status_last_all_lists">Last full sync</string>
+    <string name="sync_status_full_failed">Sync didn’t update any section. Tap Refresh all to try again.</string>
+    <string name="sync_section_up_to_date">Up to date</string>
+    <string name="sync_section_partial">Partly updated</string>
+    <string name="sync_section_failed">Couldn’t update</string>
+    <string name="sync_section_not_checked">Not checked</string>
+    <string name="sync_section_detail">%1$s: %2$s</string>
+    <string name="sync_status_full_incomplete">The last full sync didn’t finish. Tap Refresh all to try again.</string>
+    <string name="sync_status_refresh_all">Refresh all</string>
+    <string name="sync_status_last_synced">Last synced</string>
     <string name="sync_status_not_synced_yet">Not synced yet</string>
     <string name="sync_status_background_off">Background checks are off. Turn on SceleSync notifications to enable them.</string>
     <string name="sync_status_android_blocked">Background checks are paused because Android is blocking notifications.</string>
@@ -282,4 +288,29 @@
     <string name="grade_hidden">Grade hidden</string>
     <string name="grade_updated">Grade updated</string>
     <string name="done">Done</string>
+    <string name="agenda_jump_to_date">Jump to date</string>
+    <string name="agenda_go_to_date">Go to date</string>
+    <string name="quiet_hours">Quiet hours</string>
+    <string name="quiet_hours_hint">Pause SceleSync alerts during the hours you choose.</string>
+    <string name="quiet_hours_from">From %1$s</string>
+    <string name="quiet_hours_until">Until %1$s</string>
+    <string name="quiet_hours_start">Quiet hours start</string>
+    <string name="quiet_hours_end">Quiet hours end</string>
+    <string name="quiet_hours_same_time">Choose different times to pause alerts.</string>
+    <string name="quiet_hours_urgent">Allow urgent reminders</string>
+    <string name="quiet_hours_urgent_hint">Still show scheduled reminders when a deadline is within one hour.</string>
+    <string name="due_date_changed">Due date changed</string>
+    <string name="previous_due">Previously due</string>
+    <string name="activity_grade">Grade: %1$s</string>
+    <string name="activity_named_grade">%1$s: %2$s</string>
+    <plurals name="activity_more_grades">
+        <item quantity="one">%d more grade</item>
+        <item quantity="other">%d more grades</item>
+    </plurals>
+    <string name="quiet_summary_title">Updates from quiet hours</string>
+    <plurals name="quiet_summary_body">
+        <item quantity="one">%d unread update. Tap to open Inbox.</item>
+        <item quantity="other">%d unread updates. Tap to open Inbox.</item>
+    </plurals>
+    <string name="show_all_activity_types">Show all types</string>
 </resources>

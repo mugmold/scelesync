@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -36,6 +35,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
+import app.scelesync.data.SyncBreakdown
+import app.scelesync.data.SyncSectionStatus
 import app.scelesync.updates.UpdateSettings
 import java.time.Instant
 
@@ -52,6 +53,9 @@ internal fun SyncStatusCard(state: SceleUiState.SignedIn, settings: UpdateSettin
     val status = when {
         !connected -> R.string.sync_status_offline
         state.isSyncing -> R.string.sync_status_running
+        state.lastFullSyncFailed -> if (state.syncBreakdown?.anyProgress == false) {
+            R.string.sync_status_full_failed
+        } else R.string.sync_status_full_incomplete
         incomplete -> R.string.sync_status_incomplete
         connection == ConnectionStatus.Limited -> R.string.sync_status_limited
         else -> R.string.sync_status_connected
@@ -65,7 +69,7 @@ internal fun SyncStatusCard(state: SceleUiState.SignedIn, settings: UpdateSettin
     val colors = MaterialTheme.colorScheme
     val indicator = when {
         !connected -> colors.onSurfaceVariant
-        state.isSyncing || incomplete || connection == ConnectionStatus.Limited -> colors.primary
+        state.isSyncing || state.lastFullSyncFailed || incomplete || connection == ConnectionStatus.Limited -> colors.primary
         else -> colors.tertiary
     }
 
@@ -86,11 +90,9 @@ internal fun SyncStatusCard(state: SceleUiState.SignedIn, settings: UpdateSettin
                 color = indicator,
             )
             HorizontalDivider(color = colors.outlineVariant)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                LastSyncTime(stringResource(R.string.sync_status_last_deadlines), state.syncedAt)
-                if (state.dashboardSyncedAt != null) {
-                    LastSyncTime(stringResource(R.string.sync_status_last_all_lists), state.dashboardSyncedAt)
-                }
+            LastSyncTime(stringResource(R.string.sync_status_last_synced), state.dashboardSyncedAt)
+            if (state.lastFullSyncFailed && !state.isSyncing) {
+                state.syncBreakdown?.let { SyncBreakdownRows(it) }
             }
             Text(stringResource(background), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             Button(onClick = onSync, enabled = connected && !state.isSyncing, modifier = Modifier.fillMaxWidth()) {
@@ -100,7 +102,7 @@ internal fun SyncStatusCard(state: SceleUiState.SignedIn, settings: UpdateSettin
                     } else {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
-                    Text(stringResource(if (connected && state.isSyncing) R.string.sync_status_running else R.string.refresh))
+                    Text(stringResource(if (connected && state.isSyncing) R.string.sync_status_running else R.string.sync_status_refresh_all))
                 }
             }
         }
@@ -115,6 +117,31 @@ private fun LastSyncTime(label: String, instant: Instant?) {
             if (instant == null) stringResource(R.string.sync_status_not_synced_yet) else localDeadline(instant),
             style = MaterialTheme.typography.bodyMedium,
         )
+    }
+}
+
+@Composable
+private fun SyncBreakdownRows(breakdown: SyncBreakdown) {
+    val rows = listOf(
+        R.string.deadlines to breakdown.deadlines,
+        R.string.courses to breakdown.courses,
+        R.string.announcements to breakdown.announcements,
+        R.string.grades to breakdown.grades,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((section, status) in rows) {
+            val label = when (status) {
+                SyncSectionStatus.Updated -> R.string.sync_section_up_to_date
+                SyncSectionStatus.Partial -> R.string.sync_section_partial
+                SyncSectionStatus.Failed -> R.string.sync_section_failed
+                SyncSectionStatus.NotChecked -> R.string.sync_section_not_checked
+            }
+            Text(
+                stringResource(R.string.sync_section_detail, stringResource(section), stringResource(label)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

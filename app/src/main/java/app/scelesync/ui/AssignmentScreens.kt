@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -54,11 +55,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.SceleUiState
+import app.scelesync.data.ActivityGrade
 import app.scelesync.data.TrackedActivityKind
 import app.scelesync.data.Assignment
 import app.scelesync.data.CourseActivity
 import app.scelesync.data.CourseActivityDate
 import app.scelesync.data.Deadline
+import app.scelesync.data.DueDateChange
 import app.scelesync.data.SubmissionCheck
 import app.scelesync.data.SubmissionStatus
 import app.scelesync.data.submissionTarget
@@ -79,6 +82,7 @@ internal fun DeadlineList(
     groupRecent: Boolean,
     emptyLabel: Int,
     onSelect: (String) -> Unit,
+    courseHeader: (LazyListScope.() -> Unit)? = null,
     header: @Composable () -> Unit,
 ) {
     val (main, recent) = remember(deadlines, currentTime, groupRecent) {
@@ -91,6 +95,7 @@ internal fun DeadlineList(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        courseHeader?.invoke(this)
         item(key = "header", contentType = "header") { header() }
         if (state.error != null || state.partial || deadlines.isEmpty()) {
             item(key = "status", contentType = "status") {
@@ -122,6 +127,7 @@ internal fun DeadlineList(
                     deadline, selectedId == deadline.key, showCourse, onSelect, currentTime,
                     passed = true, modifier = Modifier.animateItem(), submission = state.submissions[deadline.submissionTarget],
                     showOpeningHistory = !showCourse,
+                    dueDateChange = state.dueDateChanges[deadline.key],
                 )
             }
         }
@@ -141,6 +147,7 @@ internal fun DeadlineList(
                 modifier = Modifier.animateItem(),
                 submission = state.submissions[deadline.submissionTarget],
                 showOpeningHistory = !showCourse,
+                dueDateChange = state.dueDateChanges[deadline.key],
             )
         }
     }
@@ -264,6 +271,7 @@ internal fun DeadlineRow(
     passed: Boolean = false,
     submission: SubmissionCheck? = null,
     showOpeningHistory: Boolean = false,
+    dueDateChange: DueDateChange? = null,
 ) {
     val title = remember(deadline.title) { deadline.title.sceleText() }
     val course = remember(deadline.course) { deadline.course.title.sceleText() }
@@ -302,10 +310,20 @@ internal fun DeadlineRow(
                     DeadlineDateLine(if (it > currentTime) R.string.schedule_opens else R.string.schedule_opened, it)
                 }
                 DeadlineDateLine(R.string.due, deadline.dueAt)
+                DueDateChangeLabel(dueDateChange, deadline.dueAt, currentTime)
                 ActivityStatuses(submission?.takeIf { it.status == SubmissionStatus.SUBMITTED }, passed)
             }
         }
     }
+}
+
+@Composable
+internal fun DueDateChangeLabel(change: DueDateChange?, dueAt: Instant, now: Instant) {
+    if (change == null || !change.appliesTo(dueAt, now)) return
+
+    Text(stringResource(R.string.due_date_changed), style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary)
+    DeadlineDateLine(R.string.previous_due, change.previous)
 }
 
 @Composable
@@ -323,13 +341,14 @@ internal fun DeadlineDetail(
     showOpeningHistory: Boolean = false,
     submissionUnavailable: Boolean = false,
     notice: (@Composable () -> Unit)? = null,
+    grades: List<ActivityGrade> = emptyList(),
 ) {
     val assignment = deadline.assignment
     if (assignment != null) {
         AssignmentDetail(
             assignment.copy(dueAt = deadline.dueAt), loadPreviewImage, onBack, submission, showOpeningHistory,
             submissionUnavailable = submissionUnavailable || submission?.verified == false,
-            notice = notice,
+            notice = notice, grades = grades,
         )
         return
     }
@@ -337,7 +356,7 @@ internal fun DeadlineDetail(
     val activity = deadline.calendarActivity()
     CourseContentDetail(
         deadline.course, deadline.title, activity.description, loadPreviewImage, onBack, activity,
-        submission, showOpeningHistory, deadline.dueAt, submissionUnavailable || submission?.verified == false, notice,
+        submission, showOpeningHistory, deadline.dueAt, submissionUnavailable || submission?.verified == false, notice, grades,
     )
 }
 
@@ -370,6 +389,7 @@ internal fun AssignmentDetail(
     extensionDue: Instant? = submission?.extensionDue,
     submissionUnavailable: Boolean = false,
     notice: (@Composable () -> Unit)? = null,
+    grades: List<ActivityGrade> = emptyList(),
 ) {
     val title = remember(assignment.title) { assignment.title.sceleText() }
     val course = remember(assignment.course) { assignment.course.title.sceleText() }
@@ -417,6 +437,7 @@ internal fun AssignmentDetail(
                     }
                     ActivityStatuses(submission, due?.let { it <= now } == true, submissionUnavailable)
                 }
+                ActivityGradeLines(grades)
             }
             Button(onClick = { openInBrowser(assignment.webUrl) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.open_in_scele))

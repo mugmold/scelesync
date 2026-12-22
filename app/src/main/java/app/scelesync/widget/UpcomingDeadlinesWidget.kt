@@ -159,7 +159,7 @@ private fun render(
         row.setOnClickPendingIntent(R.id.widget_deadline_row, widgetAction(context, accountId, deadline.key))
         addView(R.id.widget_deadline_rows, row)
     }
-    val synced = snapshot?.syncedAt
+    val synced = snapshot?.dashboardSyncedAt
     setViewVisibility(R.id.widget_deadlines_synced, if (synced == null) View.GONE else View.VISIBLE)
     if (synced != null) {
         val local = synced.atZone(zone)

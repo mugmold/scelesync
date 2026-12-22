@@ -1,6 +1,8 @@
 package app.scelesync.ui
 
 import android.Manifest
+import android.app.TimePickerDialog
+import android.text.format.DateFormat
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -24,11 +26,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +51,9 @@ import app.scelesync.SceleUiState
 import app.scelesync.calendar.DeadlineCalendar
 import app.scelesync.updates.BackgroundUpdates
 import app.scelesync.updates.DiscussionReminderWindows
+import app.scelesync.updates.QuietHours
 import app.scelesync.updates.ReminderWindow
+import java.time.LocalTime
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,6 +148,7 @@ internal fun NotificationSettings(
                         onCheckedChange = updates::setShowGradeValues,
                     )
                     if (settings.enabled) {
+                        QuietHoursSettings(settings.quietHours, updates::setQuietHours)
                         SettingSwitch(
                             title = R.string.deadline_reminders,
                             hint = R.string.deadline_reminders_hint,
@@ -211,5 +219,57 @@ private fun SettingSwitch(
             Text(stringResource(hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked, onCheckedChange = null)
+    }
+}
+
+
+@Composable
+private fun QuietHoursSettings(hours: QuietHours, onChange: (QuietHours) -> Unit) {
+    var editingStart by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val latestHours by rememberUpdatedState(hours)
+    val latestChange by rememberUpdatedState(onChange)
+    val context = LocalContext.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SettingSwitch(R.string.quiet_hours, R.string.quiet_hours_hint, hours.enabled) {
+            onChange(hours.copy(enabled = it))
+        }
+        if (hours.enabled) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { editingStart = true }) {
+                    Text(stringResource(R.string.quiet_hours_from, localClock(hours.start)))
+                }
+                OutlinedButton(onClick = { editingStart = false }) {
+                    Text(stringResource(R.string.quiet_hours_until, localClock(hours.end)))
+                }
+            }
+            if (hours.start == hours.end) {
+                Text(stringResource(R.string.quiet_hours_same_time), color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            SettingSwitch(
+                R.string.quiet_hours_urgent, R.string.quiet_hours_urgent_hint, hours.allowUrgentReminders,
+            ) { onChange(hours.copy(allowUrgentReminders = it)) }
+        }
+    }
+
+    val start = editingStart
+    if (start != null && hours.enabled) {
+        val title = stringResource(if (start) R.string.quiet_hours_start else R.string.quiet_hours_end)
+        DisposableEffect(context, start) {
+            val current = if (start) latestHours.start else latestHours.end
+            val dialog = TimePickerDialog(context, { _, hour, minute ->
+                val time = LocalTime.of(hour, minute)
+                latestChange(if (start) latestHours.copy(start = time) else latestHours.copy(end = time))
+            }, current.hour, current.minute, DateFormat.is24HourFormat(context))
+            dialog.setTitle(title)
+            dialog.setOnDismissListener { editingStart = null }
+            dialog.show()
+
+            onDispose {
+                dialog.setOnDismissListener(null)
+                dialog.dismiss()
+            }
+        }
     }
 }

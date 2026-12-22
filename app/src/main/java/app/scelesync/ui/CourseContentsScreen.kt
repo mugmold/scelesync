@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -56,7 +57,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.data.Course
+import app.scelesync.data.ActivityGrade
 import app.scelesync.data.CourseActivity
+import app.scelesync.data.GradeActivity
 import app.scelesync.data.CourseActivityDate
 import app.scelesync.data.CourseOutline
 import app.scelesync.data.PreviewImageLoader
@@ -92,20 +95,15 @@ internal fun CourseContentsScreen(
     error: Int?,
     excludedTypes: List<String>,
     onExcludedTypesChange: (List<String>) -> Unit,
-    onBack: () -> Unit,
-    onModeChange: (CourseMode) -> Unit,
     listState: LazyListState,
     onOpenActivity: (Long) -> Unit,
     onOpenSection: (Long) -> Unit,
     activitySchedules: Map<Long, ActivitySchedule>,
+    grades: Map<GradeActivity, List<ActivityGrade>>,
     submissions: Map<SubmissionTarget, SubmissionCheck>,
     submissionErrors: Set<SubmissionTarget>,
     currentTime: Instant,
-    muted: Boolean,
-    notificationsActive: Boolean,
-    onOpenSettings: () -> Unit,
-    onMute: (Boolean) -> Unit,
-    refreshAction: @Composable () -> Unit,
+    header: LazyListScope.() -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val sections = outline?.sections.orEmpty()
@@ -125,45 +123,9 @@ internal fun CourseContentsScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "controls") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FeaturePanel(Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back_to_courses))
-                        }
-                        refreshAction()
-                    }
-                    val title = course.title.sceleText()
-                    Text(title.ifBlank { stringResource(R.string.unnamed_course) }, Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.headlineLarge)
-                    val code = course.code.sceleText()
-                    if (code.isNotBlank() && code != title) {
-                        Text(code, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (outline != null && error != R.string.error_cache) {
-                        Text(stringResource(R.string.course_contents_synced_at, localDeadline(outline.syncedAt)),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (!course.isTeaching) {
-                        CourseNotificationToggle(muted, notificationsActive, onMute)
-                        if (!muted && !notificationsActive) {
-                            TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.notification_settings)) }
-                        }
-                    }
-                }
-                if (!course.isTeaching) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CourseNavigation(CourseMode.CONTENTS, onModeChange)
-                        if (types.isNotEmpty()) ActivityTypeFilter(types, excludedTypes, onExcludedTypesChange)
-                    }
-                } else if (types.isNotEmpty()) {
-                    ActivityTypeFilter(types, excludedTypes, onExcludedTypesChange)
-                }
-            }
+        header()
+        if (types.isNotEmpty()) item(key = "activity-types") {
+            ActivityTypeFilter(types, excludedTypes, onExcludedTypesChange)
         }
         if (error != null) {
             item(key = "error") { ReadingLoadNotice(error, hasContent = outline != null) }
@@ -174,7 +136,14 @@ internal fun CourseContentsScreen(
             }
             outline != null && visibleSections.isEmpty() -> item(key = "empty") {
                 val label = if (sections.isEmpty()) R.string.empty_course_contents else R.string.no_matching_activities
-                Text(stringResource(label), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column {
+                    Text(stringResource(label), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (excludedTypes.isNotEmpty()) {
+                        TextButton(onClick = { onExcludedTypesChange(emptyList()) }) {
+                            Text(stringResource(R.string.show_all_activity_types))
+                        }
+                    }
+                }
             }
         }
 
@@ -224,6 +193,7 @@ internal fun CourseContentsScreen(
                             } else {
                                 ActivityScheduleDates(schedule?.dates.orEmpty(), currentTime, showOpeningHistory = true, compact = true)
                                 ActivityStatuses(submission, schedule?.dueAt?.let { it <= currentTime } == true, target in submissionErrors)
+                                ActivityGradeLines(grades[GradeActivity(activity.type, activity.instanceId)].orEmpty(), compact = true)
                             }
                         }
                     }
@@ -234,14 +204,9 @@ internal fun CourseContentsScreen(
 }
 
 @Composable
-private fun CourseNotificationToggle(muted: Boolean, notificationsActive: Boolean, onMute: (Boolean) -> Unit) {
+internal fun CourseNotificationToggle(muted: Boolean, notificationsActive: Boolean, onMute: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val receivingUpdates = !muted && notificationsActive
-    val status = when {
-        muted -> R.string.course_notifications_muted
-        receivingUpdates -> R.string.course_notifications_on
-        else -> R.string.course_notifications_unavailable
-    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -258,7 +223,7 @@ private fun CourseNotificationToggle(muted: Boolean, notificationsActive: Boolea
                 tint = if (receivingUpdates) colors.primary else colors.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.course_notifications), style = MaterialTheme.typography.labelLarge)
-                Text(stringResource(status),
+                Text(stringResource(R.string.course_notifications_hint),
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             Switch(checked = !muted, onCheckedChange = null)
@@ -350,6 +315,7 @@ internal fun CourseContentDetail(
     deadlineDue: Instant? = null,
     submissionUnavailable: Boolean = false,
     notice: (@Composable () -> Unit)? = null,
+    grades: List<ActivityGrade> = emptyList(),
 ) {
     val uriHandler = LocalUriHandler.current
     var linkFailed by rememberSaveable { mutableStateOf(false) }
@@ -381,12 +347,13 @@ internal fun CourseContentDetail(
             }
         }
         if (notice != null) item(key = "refresh-notice") { notice() }
-        if (!activity?.dates.isNullOrEmpty() || submission != null || submissionUnavailable) {
+        if (!activity?.dates.isNullOrEmpty() || submission != null || submissionUnavailable || grades.isNotEmpty()) {
             item {
                 val now = rememberCurrentTime()
                 ActivityMetadata {
                     ActivityScheduleDates(activity?.dates.orEmpty(), now, showOpeningHistory)
                     ActivityStatuses(submission, deadlineDue?.let { it <= now } == true, submissionUnavailable)
+                    ActivityGradeLines(grades)
                 }
             }
         }

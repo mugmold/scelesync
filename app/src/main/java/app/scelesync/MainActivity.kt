@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
             signedIn?.accountId?.let { account ->
                 LifecycleResumeEffect(account) {
                     enqueueCalendarSync(services, account)
+                    model.refresh(false)
                     onPauseOrDispose {}
                 }
             }

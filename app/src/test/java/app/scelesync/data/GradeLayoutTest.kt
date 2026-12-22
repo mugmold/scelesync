@@ -85,6 +85,23 @@ class GradeLayoutTest {
         )
     }
 
+    @Test
+    fun showsOnlyPublishedGradesForTheExactActivityAndPrefersTheMainItem() {
+        val main = grade(10, "mod", 1).copy(module = "quiz", activityInstanceId = 42, itemNumber = 0)
+        val component = main.copy(id = 11, name = "Part A", grade = "<span>20</span>", itemNumber = 1)
+        val secondModule = main.copy(id = 12, module = "assign", grade = "75")
+        val manual = main.copy(id = 14, type = "manual")
+        val mainQuiz = GradeActivity("quiz", 42)
+        val report = CourseGradeReport(listOf(main, component, secondModule, manual), Instant.EPOCH)
+
+        assertEquals(listOf(ActivityGrade(main.name, "90", true)), report.activityGrades()[mainQuiz])
+        assertEquals(listOf(ActivityGrade(secondModule.name, "75", true)), report.activityGrades()[GradeActivity("assign", 42)])
+        assertEquals(report, report.toJson().toCourseGradeReport())
+
+        val withoutMain = report.copy(items = listOf(main.copy(grade = "-"), component, manual))
+        assertEquals(mapOf(mainQuiz to listOf(ActivityGrade("Part A", "20", false))), withoutMain.activityGrades())
+    }
+
     private fun grade(id: Long, type: String, categoryId: Long?, instanceId: Long? = null) =
         GradeItem(id, "Item $id", type, "assign", "90", "", "", "", categoryId, instanceId)
 }

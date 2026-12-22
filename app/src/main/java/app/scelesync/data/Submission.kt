@@ -15,9 +15,6 @@ internal data class SubmissionCheck(
     val verified: Boolean = status != SubmissionStatus.UNKNOWN,
 )
 
-internal fun SubmissionCheck?.forActivityDetail(freshAfter: Instant, checkFailed: Boolean): SubmissionCheck? =
-    this?.takeIf { it.checkedAt >= freshAfter || checkFailed }
-
 internal fun SubmissionCheck.retainVerifiedSubmission(previous: SubmissionCheck?): SubmissionCheck {
     if (status != SubmissionStatus.UNKNOWN || previous == null) return this
     return copy(

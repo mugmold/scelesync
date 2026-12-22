@@ -1,5 +1,7 @@
 package app.scelesync.data
 
+import app.scelesync.updates.refreshBackgroundDashboardLists
+
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -846,6 +848,44 @@ class SceleClientTest {
     }
 
     @Test
+    fun courseDeadlineRefreshOnlyReplacesTheSelectedCourse() = runBlocking {
+        val selected = Course(12, "Current course", "")
+        val other = Course(17, "Other course", "")
+        val time = Instant.ofEpochSecond(60)
+        val previous = Assignment(3, 13, "Removed", selected, time, null, "", emptyList())
+        val untouched = previous.copy(id = 4, moduleId = 14, course = other)
+        val feedback = CalendarSchedule(1, other.id, 8, "feedback", "Feedback", time, null, "")
+        val checks = listOf(previous, untouched).associate {
+            it.submissionTarget to SubmissionCheck(SubmissionStatus.SUBMITTED, time)
+        }
+        val before = DashboardSnapshot(
+            Account(42, "Student"), listOf(selected, other), listOf(previous, untouched), time,
+            partial = false, dashboardSyncedAt = time, calendarSchedules = listOf(feedback), submissions = checks,
+        )
+        val client = client { _, form ->
+            val scope = form.filterKeys { "courseids" in it }.values.toList()
+            assertEquals(listOf(selected.id.toString()), scope)
+            when (form["wsfunction"]) {
+                "mod_assign_get_assignments" -> """{"courses":[{"id":12,"assignments":[]}],"warnings":[]}"""
+                "mod_quiz_get_quizzes_by_courses" -> """{"quizzes":[],"warnings":[]}"""
+                "core_calendar_get_calendar_events" -> """{"events":[],"warnings":[]}"""
+                "mod_forum_get_forums_by_courses" -> "[]"
+                else -> error("Unexpected request from course refresh")
+            }
+        }
+        val repository = DashboardRepository(client, DashboardCache(files.root))
+        val work = repository.refreshCourseDeadlines("test-token", before, selected)
+        val after = before.withCourseDeadlines(selected.id, work)
+
+        assertFalse(work.partial)
+        assertEquals(listOf(untouched), after.assignments)
+        assertEquals(listOf(feedback), after.calendarSchedules)
+        assertEquals(checks.filterKeys { it.courseId == other.id }, after.submissions)
+        assertEquals(before.syncedAt, after.syncedAt)
+        assertEquals(before.dashboardSyncedAt, after.dashboardSyncedAt)
+    }
+
+    @Test
     fun readsOnlyTheCurrentStudentsVisibleGradesAndPreservesFormattedValues() = runBlocking {
         val client = client { _, form ->
             assertEquals("42", form["userid"])
@@ -856,9 +896,11 @@ class SceleClientTest {
                     assertEquals("12", form["courseid"])
                     """
                     {"usergrades":[{"userid":13,"gradeitems":[]},{"userid":42,"gradeitems":[
-                        {"id":4,"itemtype":"mod","itemmodule":"quiz","itemname":"Quiz 1","gradeformatted":"8,5",
+                        {"id":4,"itemtype":"mod","itemmodule":"quiz","iteminstance":19,"itemnumber":0,
+                         "itemname":"Quiz 1","gradeformatted":"8,5",
                          "rangeformatted":"0-10","percentageformatted":"85%","feedback":"<p>Comments</p>"},
-                        {"id":5,"itemtype":"mod","itemname":"Hidden","gradeformatted":"48","gradeishidden":true}
+                        {"id":5,"itemtype":"mod","itemname":"Hidden","gradeformatted":"48","gradeishidden":true},
+                        {"id":6,"itemtype":"mod","itemname":"Hidden until later","gradeformatted":"96","gradehiddenbydate":1}
                     ]}],"warnings":[]}
                     """.trimIndent()
                 }
@@ -873,6 +915,8 @@ class SceleClientTest {
         assertEquals("8,5", grade.grade)
         assertEquals("85%", grade.percentage)
         assertEquals("<p>Comments</p>", grade.feedback)
+        assertEquals(GradeActivity("quiz", 19), grade.activity)
+        assertEquals(0, grade.itemNumber)
     }
 
     @Test
@@ -939,6 +983,68 @@ class SceleClientTest {
         val enriched = client.loadGradeCategories("test-token", 42, 12, cached)
         assertFalse(enriched.hasCategoryMetadata)
         assertEquals(cached.items, enriched.items)
+    }
+
+    @Test
+    fun backgroundDashboardRefreshesNewCourseContentsAndReusesFreshContents() = runBlocking {
+        val now = Instant.now()
+        val old = Course(12, "Existing course", "")
+        val new = Course(18, "New course", "")
+        val requests = mutableListOf<Pair<String?, String?>>()
+        val client = client { _, form ->
+            requests += form["wsfunction"] to form["courseid"]
+            when (form["wsfunction"]) {
+                "mod_forum_get_forums_by_courses" -> "[]"
+                "gradereport_overview_get_course_grades" -> """{"grades":[{"courseid":18,"grade":"B"}],"warnings":[]}"""
+                "core_course_get_contents" -> "[]"
+                else -> error("Unexpected dashboard request")
+            }
+        }
+        val existing = CourseOutline(emptyList(), now)
+        val saved = DashboardSnapshot(
+            Account(42, "Student"), listOf(old, new), emptyList(), now, partial = false,
+            courseOutlines = mapOf(old.id to existing),
+        )
+        val dashboard = DashboardRepository(client, DashboardCache(files.root))
+        val result = refreshBackgroundDashboardLists(dashboard, client, "test-token", saved, now, checkActive = {})
+
+        assertEquals(SyncSectionStatus.Updated, result.announcements)
+        assertEquals(SyncSectionStatus.Updated, result.courses)
+        assertEquals(SyncSectionStatus.Updated, result.gradeOverview)
+        assertFalse(result.retry)
+        assertEquals(existing, result.snapshot.courseOutlines[old.id])
+        assertEquals(setOf(new.id), result.verifiedOutlines)
+        assertEquals("B", result.snapshot.gradeOverview?.totals?.get(new.id))
+        assertTrue(result.snapshot.announcementsSyncedAt != null)
+        assertEquals(listOf(
+            "mod_forum_get_forums_by_courses" to null,
+            "gradereport_overview_get_course_grades" to null,
+            "core_course_get_contents" to "18",
+        ), requests)
+    }
+
+    @Test
+    fun failedBackgroundOutlineKeepsItsSavedContentAndMarksTheFullSyncIncomplete() = runBlocking {
+        val now = Instant.now()
+        val course = Course(12, "Course", "")
+        val client = client { _, form ->
+            assertEquals("core_course_get_contents", form["wsfunction"])
+            "{}"
+        }
+        val saved = DashboardSnapshot(
+            Account(42, "Student"), listOf(course), emptyList(), now, partial = false,
+            announcementsSyncedAt = now, gradeOverview = GradeOverview(emptyMap(), now),
+            courseOutlines = mapOf(course.id to CourseOutline(emptyList(), Instant.EPOCH)),
+        )
+        val dashboard = DashboardRepository(client, DashboardCache(files.root))
+        val result = refreshBackgroundDashboardLists(dashboard, client, "test-token", saved, now, checkActive = {})
+
+        assertEquals(SyncSectionStatus.Failed, result.courses)
+        assertEquals(SyncSectionStatus.Updated, result.announcements)
+        assertEquals(SyncSectionStatus.Updated, result.gradeOverview)
+        assertTrue(result.retry)
+        assertEquals(saved.courseOutlines, result.snapshot.courseOutlines)
+        assertTrue(result.verifiedOutlines.isEmpty())
     }
 
     private suspend fun failureFrom(action: suspend () -> Any?): SceleFailure {

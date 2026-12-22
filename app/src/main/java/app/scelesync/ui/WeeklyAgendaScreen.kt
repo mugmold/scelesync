@@ -24,6 +24,11 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DisplayMode
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,12 +36,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,9 +58,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
@@ -73,6 +83,7 @@ private val WeekLabel = DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
 private val DayLabel = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.ENGLISH)
 private val DayOfWeekLabel = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH)
 private val CompactDayLabel = DateTimeFormatter.ofPattern("EEEEE", Locale.ENGLISH)
+private val AgendaDayGap = 2.dp
 
 private val KeepWeekSwipeInAgenda = object : NestedScrollConnection {
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
@@ -84,7 +95,7 @@ private val KeepWeekSwipeInAgenda = object : NestedScrollConnection {
 
 @Composable
 internal fun DeadlineViewOptions(agenda: Boolean, onChange: (Boolean) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(selected = !agenda, onClick = { onChange(false) }, label = { Text(stringResource(R.string.deadline_list)) })
         FilterChip(selected = agenda, onClick = { onChange(true) }, label = { Text(stringResource(R.string.agenda)) })
     }
@@ -113,12 +124,27 @@ internal fun WeeklyAgendaScreen(
         }
         state
     }
+    var choosingDate by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val start = weeks.startOf(pager.settledPage)
     val first = weeks.firstDayOf(start)
     val end = weeks.endOf(start)
     val selected = weeks.selectedDate(start, selectedWeekday)
+    fun goTo(date: LocalDate, animate: Boolean) {
+        val page = weeks.pageFor(date)
+        scope.launch {
+            selectedWeekday = date.dayOfWeek.value - 1
+            if (animate) pager.animateScrollToPage(page) else pager.scrollToPage(page)
+            listState.scrollToItem(0)
+        }
+    }
+    if (choosingDate) {
+        AgendaDatePicker(weeks, selected, onDismiss = { choosingDate = false }) {
+            choosingDate = false
+            goTo(it, animate = false)
+        }
+    }
     val courses = remember(state.courses) { state.courses.filterNot { it.isTeaching }.associateBy { it.id } }
     val byDay = remember(deadlines, state.assignments, state.calendarSchedules, state.courseOutlines, state.submissions, courses, zone) {
         agendaEvents(state.courses, deadlines, state.assignments, state.calendarSchedules, state.courseOutlines, state.submissions)
@@ -145,12 +171,15 @@ internal fun WeeklyAgendaScreen(
     ) {
         item {
             Column(Modifier.fillMaxWidth()) {
-                Text(agendaWeekLabel(first, end, today.year), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { choosingDate = true }) {
+                    Column(Modifier.weight(1f, fill = false)) {
+                        Text(agendaWeekLabel(first, end, today.year), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.agenda_jump_to_date), style = MaterialTheme.typography.labelSmall)
+                    }
+                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                }
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        selectedWeekday = today.dayOfWeek.value - 1
-                        scope.launch { pager.animateScrollToPage(weeks.pageFor(today)) }
-                    }) { Text(stringResource(R.string.range_today)) }
+                    TextButton(onClick = { goTo(today, animate = true) }) { Text(stringResource(R.string.range_today)) }
                     IconButton(
                         onClick = { scope.launch { pager.animateScrollToPage((pager.currentPage - 1).coerceAtLeast(0)) } },
                         enabled = pager.currentPage > 0,
@@ -165,30 +194,22 @@ internal fun WeeklyAgendaScreen(
                 val pageStart = weeks.startOf(page)
                 val selectedOnPage = weeks.selectedDate(pageStart, selectedWeekday)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val dayFormatter = if (maxWidth < 310.dp || LocalDensity.current.fontScale > 1.2f) CompactDayLabel else DayOfWeekLabel
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        repeat(7) { offset ->
-                            val day = pageStart.plusDays(offset.toLong())
-                            if (day < weeks.firstDate || day > weeks.lastDate) {
-                                Box(Modifier.weight(1f))
-                                return@repeat
-                            }
-                            val hasItems = !byDay[day].isNullOrEmpty()
-                            val isSelected = day == selectedOnPage
-                            val date = day.withAgendaYear(DayLabel.format(day), today.year)
-                            val dayLabel = if (day == today) stringResource(R.string.agenda_today_label, date) else date
-                            val description = if (hasItems) stringResource(R.string.agenda_day_has_items, dayLabel) else dayLabel
-                            Surface(
-                                selected = isSelected, onClick = { selectedWeekday = offset },
-                                modifier = Modifier.weight(1f).heightIn(min = 58.dp).semantics { contentDescription = description },
-                                shape = MaterialTheme.shapes.small,
-                                color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer,
-                                border = if (day == today) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                    Text(dayFormatter.format(day), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                    Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                                    AgendaDot(hasItems)
+                    val columns = agendaDayColumns(maxWidth)
+                    Column(verticalArrangement = Arrangement.spacedBy(AgendaDayGap)) {
+                        repeat((7 + columns - 1) / columns) { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AgendaDayGap)) {
+                                repeat(columns) { column ->
+                                    val offset = row * columns + column
+                                    val day = pageStart.plusDays(offset.toLong())
+                                    if (offset < 7 && day in weeks.firstDate..weeks.lastDate) {
+                                        AgendaDay(
+                                            day, today, selectedOnPage == day, !byDay[day].isNullOrEmpty(),
+                                            onClick = { selectedWeekday = offset },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    } else {
+                                        Box(Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
@@ -236,16 +257,22 @@ internal fun WeeklyAgendaScreen(
                     Text(localClock(entry.at.atZone(zone).toLocalTime()), style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary)
                     ActivityTypeIcon(entry.module)
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(entry.title.sceleText(), style = MaterialTheme.typography.titleMedium)
                         val schedule = stringResource(if (entry.opens) R.string.schedule_opens else R.string.due)
                         Text("$schedule · ${courses[entry.courseId]?.title.orEmpty().sceleText()}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!entry.opens) DueDateChangeLabel(state.dueDateChanges[entry.deadlineKey], entry.at, now)
                     }
                 }
             }
         }
     }
+}
+
+internal fun agendaDayColumns(width: Dp): Int {
+    val fittingColumns = ((width + AgendaDayGap) / (48.dp + AgendaDayGap)).toInt()
+    return if (fittingColumns >= 7) 7 else fittingColumns.coerceIn(1, 4)
 }
 
 internal fun agendaWeekLabel(first: LocalDate, last: LocalDate, currentYear: Int): String {
@@ -264,7 +291,79 @@ private val AgendaEvent.rowKey: String
     get() = "$courseId/$module/$moduleId/$deadlineKey/$at/$opens/$title"
 
 @Composable
+private fun AgendaDay(
+    day: LocalDate,
+    today: LocalDate,
+    selected: Boolean,
+    hasItems: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val date = day.withAgendaYear(DayLabel.format(day), today.year)
+    val isToday = day == today
+    val label = if (isToday) stringResource(R.string.agenda_today_label, date) else date
+    val description = if (hasItems) stringResource(R.string.agenda_day_has_items, label) else label
+    val colors = MaterialTheme.colorScheme
+    val formatter = if (LocalDensity.current.fontScale > 1.2f) CompactDayLabel else DayOfWeekLabel
+
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 58.dp).semantics { contentDescription = description },
+        shape = MaterialTheme.shapes.small,
+        color = if (selected) colors.surfaceContainerHighest else colors.surfaceContainer,
+        border = if (isToday) BorderStroke(2.dp, colors.primary) else null,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(formatter.format(day), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            AgendaDot(hasItems)
+        }
+    }
+}
+
+@Composable
 private fun AgendaDot(visible: Boolean) {
     Box(Modifier.padding(vertical = 3.dp).size(6.dp)
         .background(if (visible) MaterialTheme.colorScheme.tertiary else Color.Transparent, CircleShape))
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AgendaDatePicker(
+    weeks: AgendaWeekRange,
+    selected: LocalDate,
+    onDismiss: () -> Unit,
+    onSelect: (LocalDate) -> Unit,
+) {
+    val window = LocalWindowInfo.current.containerSize
+    val compact = with(LocalDensity.current) { window.height.toDp() < 620.dp || window.width.toDp() < 360.dp || fontScale > 1.2f }
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = selected.pickerMillis(),
+        initialDisplayMode = if (compact) DisplayMode.Input else DisplayMode.Picker,
+        yearRange = weeks.firstDate.year..weeks.lastDate.year,
+        selectableDates = remember(weeks) {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    utcTimeMillis.pickerDate() in weeks.firstDate..weeks.lastDate
+            }
+        },
+    )
+    val date = state.selectedDateMillis?.pickerDate()?.takeIf { it in weeks.firstDate..weeks.lastDate }
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = { date?.let(onSelect) }, enabled = date != null) {
+                Text(stringResource(R.string.agenda_go_to_date))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    ) {
+        DatePicker(
+            state,
+            title = { Text(stringResource(R.string.agenda_jump_to_date), Modifier.padding(start = 24.dp, top = 16.dp)) },
+            showModeToggle = !compact,
+        )
+    }
 }

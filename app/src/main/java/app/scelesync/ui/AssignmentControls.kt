@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import app.scelesync.R
 import app.scelesync.data.AssignmentFilters
 import app.scelesync.data.AssignmentSort
-import app.scelesync.data.Course
 import app.scelesync.data.DateRange
 import app.scelesync.data.DateWindow
 import java.time.Instant
@@ -60,13 +59,8 @@ private val ShortDate = DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.ENGLIS
 
 @Composable
 internal fun DeadlineControls(
-    course: Course?,
-    courseMode: CourseMode,
     filters: AssignmentFilters,
-    onBack: () -> Unit,
-    onModeChange: (CourseMode) -> Unit,
     onFiltersChange: (AssignmentFilters) -> Unit,
-    showHeading: Boolean = true,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
     val rangeTitle = if (filters.range == DateRange.CUSTOM && filters.customWindow != null) {
@@ -80,8 +74,6 @@ internal fun DeadlineControls(
     }
 
     Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (showHeading) CourseHeading(course, onBack)
-        if (course != null) CourseNavigation(courseMode, onModeChange)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilterMenu(
                 label = stringResource(R.string.due_date_filter),
@@ -185,9 +177,9 @@ private fun CustomRangePicker(initial: DateWindow?, onDismiss: () -> Unit, onApp
     }
 }
 
-private fun LocalDate.pickerMillis(): Long = atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+internal fun LocalDate.pickerMillis(): Long = atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
-private fun Long.pickerDate(): LocalDate = Instant.ofEpochMilli(this).atZone(ZoneOffset.UTC).toLocalDate()
+internal fun Long.pickerDate(): LocalDate = Instant.ofEpochMilli(this).atZone(ZoneOffset.UTC).toLocalDate()
 
 private val DateRange.label: Int
     get() = when (this) {

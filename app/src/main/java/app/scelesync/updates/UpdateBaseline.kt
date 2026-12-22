@@ -3,6 +3,10 @@ package app.scelesync.updates
 import app.scelesync.data.CourseGradeReport
 import app.scelesync.data.Deadline
 import app.scelesync.data.EncryptedFile
+import app.scelesync.data.GradeActivity
+import app.scelesync.data.activity
+import app.scelesync.data.gradeActivity
+import app.scelesync.data.isPublishedGrade
 import app.scelesync.data.LocalStorageException
 import java.io.File
 import java.time.Instant
@@ -28,6 +32,7 @@ internal sealed interface SceleUpdate {
         val titleChanged: Boolean = false,
         val isNew: Boolean = false,
         override val courseId: Long,
+        val activity: GradeActivity? = null,
     ) : SceleUpdate {
         val announcedOpening: Instant?
             get() = if (isNew || openingChange == OpeningChange.NO_LONGER_OPEN) futureOpening else null
@@ -41,6 +46,9 @@ internal sealed interface SceleUpdate {
         val courseTitle: String,
         val kind: GradeChange = GradeChange.NEW,
         val previousScore: String? = null,
+        val activity: GradeActivity? = null,
+        val primary: Boolean = false,
+        val deadline: DeadlineChanged? = null,
     ) : SceleUpdate
 
     data class DeadlineReminder(
@@ -61,6 +69,7 @@ internal data class GradeStamp(
     val confirmedItem: Boolean = true,
     val eligible: Boolean = true,
     val categoryPath: List<Long> = emptyList(),
+    val activity: GradeActivity? = null,
 )
 
 internal enum class OpeningChange { NOW_OPEN, NO_LONGER_OPEN }
@@ -142,6 +151,8 @@ internal data class UpdateBaseline(
         stamp: DeadlineStamp,
         now: Instant,
     ): SceleUpdate.DeadlineChanged? {
+        if (entry.dueAt <= now && previous == null) return null
+
         val futureOpening = entry.opensAt?.takeIf { it.isAfter(now) }
         val previousDueAt = previous?.due?.takeIf { it != stamp.due }?.let(Instant::ofEpochSecond)
         val titleChanged = previous != null && previous.title != stamp.title
@@ -164,6 +175,7 @@ internal data class UpdateBaseline(
             titleChanged = titleChanged,
             isNew = previous == null,
             courseId = entry.course.id,
+            activity = entry.gradeActivity,
         )
     }
 
@@ -175,13 +187,16 @@ internal data class UpdateBaseline(
         // keep the last classified grades so an unavailable category table cannot expose component scores
         if (!report.hasCategoryMetadata) return this to emptyList()
         val course = courseTitle.notificationText()
-        val (current, mainCategories) = report.gradeSelection()
+        val (current, mainCategories, activitiesWithMainGrade) = report.gradeSelection()
         val previous = grades[courseId]
+        val itemsById = report.items.associateBy { it.id }
         val changes = if (previous == null) emptyList() else (current.keys + previous.keys).mapNotNull { id ->
             val old = previous[id]
             val latest = current[id]
             if (latest?.eligible == false) return@mapNotNull null
-            if (latest == null && (old?.confirmedItem != true || old.categoryPath.any(mainCategories::contains))) {
+            if (latest == null && (old?.confirmedItem != true ||
+                old.categoryPath.any(mainCategories::contains) || old.activity in activitiesWithMainGrade)
+            ) {
                 return@mapNotNull null
             }
             val before = old?.takeIf(GradeStamp::eligible)?.score?.takeIf(String::isPublishedGrade)
@@ -195,16 +210,16 @@ internal data class UpdateBaseline(
                 before == null -> GradeChange.NEW
                 else -> GradeChange.CHANGED
             }
+            val item = itemsById[id]
             SceleUpdate.GradeChanged(
                 courseId, id, title, after, course, kind,
+                activity = item?.activity, primary = item?.itemNumber == 0,
                 previousScore = before.takeIf { kind == GradeChange.CHANGED },
             )
         }
         return copy(grades = grades + (courseId to current)) to changes
     }
 }
-
-internal fun String.isPublishedGrade() = isNotBlank() && this != "-"
 
 internal fun String.notificationText(): String = if ('<' in this || '&' in this) {
     Jsoup.parseBodyFragment(this).text()
@@ -252,6 +267,9 @@ internal class UpdateBaselineStore(directory: File) {
                                 stamp.getString("title"), stamp.getString("score"),
                                 stamp.optBoolean("confirmedItem", true), stamp.optBoolean("eligible", true),
                                 categoryPath = if (path == null) emptyList() else List(path.length(), path::getLong),
+                                activity = stamp.optString("activityModule").takeIf { it.isNotBlank() }?.let { module ->
+                                    stamp.optLong("activityInstance").takeIf { it > 0 }?.let { GradeActivity(module, it) }
+                                },
                             )
                         }
                         put(id.toLong(), item)
@@ -284,6 +302,7 @@ internal class UpdateBaselineStore(directory: File) {
                     .put("confirmedItem", grade.confirmedItem)
                     .put("eligible", grade.eligible)
                     .put("categoryPath", JSONArray(grade.categoryPath))
+                    .put("activityModule", grade.activity?.module).put("activityInstance", grade.activity?.instanceId)
             })
         }
         val json = JSONObject().put("generation", generation).put("deadlineScopes", JSONArray(deadlines))

@@ -81,6 +81,12 @@ internal data class AnnouncementArchive(
         partial = true,
     )
 
+    fun withSyncedFirstPage(updated: AnnouncementArchive): AnnouncementArchive {
+        val updatedForum = updated.forum ?: return updated
+        val removed = (firstPageIds - updated.firstPageIds.toSet()).toSet()
+        return refresh(updatedForum, AnnouncementPage(updated.items, removed, updated.firstPagePartial, updated.firstPageHasMore))
+    }
+
     fun firstPageOnly(): AnnouncementArchive {
         if (forum == null) return copy(items = items.take(ANNOUNCEMENT_PAGE_SIZE))
         val initialIds = firstPageIds.toHashSet()

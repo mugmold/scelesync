@@ -3,16 +3,25 @@ package app.scelesync.updates
 import app.scelesync.data.Course
 import app.scelesync.data.CourseGradeReport
 import app.scelesync.data.DashboardSnapshot
+import app.scelesync.data.GradeActivity
 import app.scelesync.data.GradeItem
+import app.scelesync.data.activity
 import app.scelesync.data.SceleClient
 import app.scelesync.data.SceleException
 import app.scelesync.data.SceleFailure
+import app.scelesync.data.SyncSectionStatus
 import app.scelesync.data.canTrackPersonalWork
 import app.scelesync.data.isFresh
+import app.scelesync.data.isPublishedGrade
+import app.scelesync.data.scoreText
 import app.scelesync.data.stopsFurtherSync
 import java.time.Instant
 
-internal data class GradeSelection(val items: Map<Long, GradeStamp>, val mainCategories: Set<Long>)
+internal data class GradeSelection(
+    val items: Map<Long, GradeStamp>,
+    val mainCategories: Set<Long>,
+    val activitiesWithMainGrade: Set<GradeActivity>,
+)
 
 internal fun CourseGradeReport.gradeSelection(): GradeSelection {
     val root = items.firstOrNull { it.type == "course" }?.categoryInstanceId
@@ -28,8 +37,12 @@ internal fun CourseGradeReport.gradeSelection(): GradeSelection {
     }
 
     val individual = items.filter { it.type == "mod" || it.type == "manual" }
-    val scores = items.associate { it.id to it.grade.notificationText() }
+    val scores = items.associate { it.id to it.scoreText }
     val published = individual.filter { scores.getValue(it.id).isPublishedGrade() }
+    val primaryItems = individual.filter { it.itemNumber == 0 }.mapNotNull { item ->
+        item.activity?.let { it to item }
+    }.toMap()
+    val activitiesWithMainGrade = primaryItems.filterValues { scores.getValue(it.id).isPublishedGrade() }.keys
     val mainItems = published.filter { item ->
         item.categoryId in path(item.categoryId) && item.name.matchesCategory(names[item.categoryId])
     }
@@ -46,9 +59,17 @@ internal fun CourseGradeReport.gradeSelection(): GradeSelection {
             val name = item.name.notificationText()
             val groupNames = groups.mapNotNull(names::get).filter(String::isNotBlank)
             val context = if (item.name.matchesCategory(groupNames.lastOrNull())) groupNames.dropLast(1) else groupNames
-            val title = if (name.isBlank()) "" else (context + name).joinToString(" · ")
-            val covered = groups.any { it in mainCategories && (it != item.categoryId || item.id !in mainIds) }
-            put(item.id, GradeStamp(title, scores.getValue(item.id), eligible = !covered, categoryPath = groups))
+            val activity = item.activity
+            val primary = primaryItems[activity]
+            val parent = primary?.takeIf { it.id != item.id }?.name?.notificationText()
+            val titleParts = if (!parent.isNullOrBlank() && !name.equals(parent, ignoreCase = true) &&
+                context.none { it.equals(parent, ignoreCase = true) }
+            ) context + parent + name else context + name
+            val title = if (name.isBlank()) "" else titleParts.joinToString(" · ")
+            val coveredByCategory = groups.any { it in mainCategories && (it != item.categoryId || item.id !in mainIds) }
+            val coveredByActivity = activity in activitiesWithMainGrade && primary?.id != item.id
+            put(item.id, GradeStamp(title, scores.getValue(item.id), eligible = !coveredByCategory && !coveredByActivity,
+                categoryPath = groups, activity = activity))
         }
         for (subtotal in subtotals) {
             val id = subtotal.categoryInstanceId ?: continue
@@ -63,7 +84,7 @@ internal fun CourseGradeReport.gradeSelection(): GradeSelection {
             put(subtotal.id, GradeStamp(title, scores.getValue(subtotal.id), eligible = !covered, categoryPath = groups))
         }
     }
-    return GradeSelection(selected, mainCategories)
+    return GradeSelection(selected, mainCategories, activitiesWithMainGrade)
 }
 
 internal fun CourseGradeReport?.publishedGradeValues(): Map<Long, String> {
@@ -71,7 +92,7 @@ internal fun CourseGradeReport?.publishedGradeValues(): Map<Long, String> {
     if (!hasCategoryMetadata) {
         // the verified scores can still revoke an active notification while grouping is unavailable
         return items.mapNotNull { item ->
-            val score = item.grade.notificationText()
+            val score = item.scoreText
             if (item.type != "course" && score.isPublishedGrade()) item.id to score else null
         }.toMap()
     }
@@ -90,6 +111,7 @@ internal data class GradeSync(
     val verified: Map<Long, Map<Long, String>>,
     val deniedCourses: Set<Long>,
     val retry: Boolean,
+    val status: SyncSectionStatus,
 )
 
 internal suspend fun SceleClient.syncGrades(
@@ -100,11 +122,11 @@ internal suspend fun SceleClient.syncGrades(
     checkActive: () -> Unit,
 ): GradeSync {
     val courses = snapshot.courses.filter(Course::canTrackPersonalWork)
-    val enrolled = courses.mapTo(HashSet(), Course::id)
     var baseline = earlier
     val changes = mutableListOf<SceleUpdate.GradeChanged>()
-    var blocked = false
     var retry = false
+    var successes = 0
+    var failures = 0
     val reports = snapshot.gradeReports.toMutableMap()
     val verifiedGrades = mutableMapOf<Long, Map<Long, String>>()
     val deniedGradeCourses = mutableSetOf<Long>()
@@ -121,16 +143,15 @@ internal suspend fun SceleClient.syncGrades(
             when (error.failure) {
                 SceleFailure.SESSION_EXPIRED -> throw error
                 SceleFailure.ACCESS_DENIED -> {
+                    successes++
                     reports.remove(course.id)
                     deniedGradeCourses += course.id
                     baseline = baseline.copy(grades = baseline.grades - course.id)
                 }
                 else -> {
+                    failures++
                     retry = true
-                    if (error.failure.stopsFurtherSync()) {
-                        blocked = true
-                        break
-                    }
+                    if (error.failure.stopsFurtherSync()) break
                 }
             }
             continue
@@ -146,27 +167,40 @@ internal suspend fun SceleClient.syncGrades(
         } else {
             report
         }
+        successes++
         reports[course.id] = withCategories
         verifiedGrades[course.id] = withCategories.publishedGradeValues()
         val (updated, found) = baseline.checkGrades(course.id, course.title, withCategories)
         baseline = updated
         changes += found
     }
-    var overview = snapshot.gradeOverview
-    if (courses.isNotEmpty() && !blocked && !overview?.syncedAt.isFresh(now)) {
-        checkActive()
-        try {
-            overview = gradeOverview(token, snapshot.account.id, enrolled)
-        } catch (error: SceleException) {
-            when (error.failure) {
-                SceleFailure.SESSION_EXPIRED -> throw error
-                SceleFailure.ACCESS_DENIED -> overview = null
-                else -> retry = true
-            }
+    return GradeSync(
+        snapshot.copy(gradeReports = reports),
+        baseline, changes, verifiedGrades, deniedGradeCourses, retry,
+        if (courses.isEmpty()) SyncSectionStatus.Updated
+        else SyncSectionStatus.fromResults(successes, failures, courses.size - successes - failures),
+    )
+}
+
+internal fun List<SceleUpdate>.combineActivityUpdates(): List<SceleUpdate> {
+    val grades = filterIsInstance<SceleUpdate.GradeChanged>().filter { it.score != null && it.activity != null }
+        .groupBy { it.courseId to it.activity }
+    if (grades.isEmpty()) return this
+
+    val byGrade = mutableMapOf<Pair<Long, Long>, SceleUpdate.DeadlineChanged>()
+    for (deadline in filterIsInstance<SceleUpdate.DeadlineChanged>()) {
+        val candidates = grades[deadline.courseId to deadline.activity] ?: continue
+        val grade = candidates.firstOrNull(SceleUpdate.GradeChanged::primary) ?: candidates.first()
+        byGrade.putIfAbsent(grade.courseId to grade.itemId, deadline)
+    }
+    if (byGrade.isEmpty()) return this
+
+    val merged = byGrade.values.toSet()
+    return mapNotNull { update ->
+        when (update) {
+            is SceleUpdate.DeadlineChanged -> update.takeUnless { it in merged }
+            is SceleUpdate.GradeChanged -> update.copy(deadline = byGrade[update.courseId to update.itemId])
+            else -> update
         }
     }
-    return GradeSync(
-        snapshot.copy(gradeReports = reports, gradeOverview = overview),
-        baseline, changes, verifiedGrades, deniedGradeCourses, retry,
-    )
 }

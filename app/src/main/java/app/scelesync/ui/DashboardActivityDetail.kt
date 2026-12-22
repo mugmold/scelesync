@@ -1,6 +1,7 @@
 package app.scelesync.ui
 
 import androidx.compose.runtime.Composable
+import app.scelesync.data.ActivityGrade
 import app.scelesync.data.Assignment
 import app.scelesync.data.Course
 import app.scelesync.data.CourseActivity
@@ -27,6 +28,7 @@ internal fun DashboardActivityDetail(
     fetchCourseReading: CourseReadingLoader,
     onBack: () -> Unit,
     notice: (@Composable () -> Unit)?,
+    grades: List<ActivityGrade>,
 ) {
     val submissionUnavailable = submissionFailed || submission?.verified == false
 
@@ -35,9 +37,10 @@ internal fun DashboardActivityDetail(
             course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
             initialDiscussionId = discussionId,
             initialDiscussionSubject = discussionSubject,
+            grades = grades,
         )
         activity.type == "page" -> CoursePageScreen(
-            course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
+            course, activity, loadPreviewImage, savedCourseReading, fetchCourseReading, onBack, grades,
         )
         (activity.type == "assign" || activity.type == "quiz") && assignment != null -> {
             val preview = if (assignment.opensAt.futureOpening(now) != null) assignment else assignment.copy(
@@ -46,13 +49,13 @@ internal fun DashboardActivityDetail(
             )
             AssignmentDetail(
                 preview, loadPreviewImage, onBack, submission, showOpeningHistory = true,
-                extensionDue = extensionDue, submissionUnavailable = submissionUnavailable, notice = notice,
+                extensionDue = extensionDue, submissionUnavailable = submissionUnavailable, notice = notice, grades = grades,
             )
         }
         else -> CourseContentDetail(
             course, activity.title, activity.description, loadPreviewImage, onBack, activity,
             submission, showOpeningHistory = true, deadlineDue = dueAt,
-            submissionUnavailable = submissionUnavailable, notice = notice,
+            submissionUnavailable = submissionUnavailable, notice = notice, grades = grades,
         )
     }
 }
@@ -69,15 +72,16 @@ internal fun DashboardDeadlineDetail(
     fetchCourseReading: CourseReadingLoader,
     onBack: () -> Unit,
     notice: (@Composable () -> Unit)?,
+    grades: List<ActivityGrade>,
 ) {
     if (waitingForSubmission) {
         ActivityDetailLoading(deadline.title, onBack, notice)
     } else if (deadline.module == "forum" && deadline.activity != null) {
         CourseForumScreen(
             deadline.course, deadline.calendarActivity(), loadPreviewImage, savedCourseReading, fetchCourseReading, onBack,
-            scheduleNotice = notice,
+            scheduleNotice = notice, grades = grades,
         )
     } else {
-        DeadlineDetail(deadline, loadPreviewImage, onBack, submission, inCourse, submissionFailed, notice)
+        DeadlineDetail(deadline, loadPreviewImage, onBack, submission, inCourse, submissionFailed, notice, grades)
     }
 }

@@ -53,6 +53,33 @@ class DashboardSnapshotCodecTest {
     }
 
     @Test
+    fun backgroundFirstPageKeepsLoadedAnnouncementsWhenItsOrderIsUnchanged() {
+        val current = saved.news
+        val page = current.firstPageOnly().copy(items = listOf(latest.copy(title = "Updated")))
+        val merged = current.withSyncedFirstPage(page)
+
+        assertEquals(listOf("Updated", older.title), merged.items.map { it.title })
+        assertEquals(current.nextPage, merged.nextPage)
+        val changed = page.refresh(requireNotNull(page.forum),
+            AnnouncementPage(listOf(latest.copy(id = 3)), emptySet(), partial = false, hasMore = true))
+        assertEquals(listOf(3L), current.withSyncedFirstPage(changed).items.map { it.id })
+    }
+
+    @Test
+    fun preservesAnIncompleteFullSyncAlongsideThePreviousSuccessfulTime() {
+        val breakdown = SyncBreakdown(
+            deadlines = SyncSectionStatus.Updated, courses = SyncSectionStatus.Partial,
+            announcements = SyncSectionStatus.Failed, grades = SyncSectionStatus.NotChecked,
+        )
+        val failed = saved.copy(lastFullSyncFailed = true, syncBreakdown = breakdown)
+        val restored = DashboardSnapshotCodec.decodeAccount(saved.account.id, DashboardSnapshotCodec.encodeAccount(failed))
+
+        assertEquals(true, restored?.lastFullSyncFailed)
+        assertEquals(breakdown, restored?.syncBreakdown)
+        assertEquals(saved.dashboardSyncedAt, restored?.dashboardSyncedAt)
+    }
+
+    @Test
     fun legacySyncTimestampDoesNotClaimAllListsWereChecked() {
         val legacy = savedJson().apply {
             remove("allListsSyncedAt")
@@ -105,6 +132,51 @@ class DashboardSnapshotCodecTest {
         assertNull(loaded.syncedAt)
         assertEquals(listOf(latest), loaded.news.items)
         assertEquals(saved.gradeReports, loaded.gradeReports)
+    }
+
+    @Test
+    fun keepsTheLatestEffectiveDueDateChangeAcrossCacheRestore() {
+        val extended = timestamp.plusSeconds(3600)
+        val target = assignment.submissionTarget
+        val updated = saved.copy(
+            submissions = mapOf(target to SubmissionCheck(SubmissionStatus.NOT_SUBMITTED, timestamp, extensionDue = extended)),
+        ).withDueDateChangesFrom(saved, timestamp)
+        val change = DueDateChange(timestamp, extended, timestamp)
+
+        assertEquals(mapOf("activity-100" to change), updated.dueDateChanges)
+        assertEquals(updated.dueDateChanges, decode(JSONObject(DashboardSnapshotCodec.encode("test-session", updated).decodeToString())).dueDateChanges)
+        assertTrue(change.appliesTo(extended, timestamp.plusSeconds(86_400)))
+        assertTrue(!change.appliesTo(extended, timestamp.plusSeconds(30 * 86_400L)))
+
+        val reverted = updated.copy(submissions = emptyMap()).withDueDateChangesFrom(updated, timestamp.plusSeconds(60))
+        assertEquals(DueDateChange(extended, timestamp, timestamp.plusSeconds(60)), reverted.dueDateChanges["activity-100"])
+        assertTrue(reverted.copy(assignments = emptyList()).withDueDateChangesFrom(reverted, timestamp).dueDateChanges.isEmpty())
+    }
+
+    @Test
+    fun usesTheSameCalendarEventWhenMoodleAddsTheModuleId() {
+        val previous = saved.calendarSchedules.single()
+        val later = timestamp.plusSeconds(7200)
+        val changed = saved.copy(calendarSchedules = listOf(previous.copy(moduleId = 21, dueAt = later)))
+            .withDueDateChangesFrom(saved, timestamp)
+
+        assertEquals(mapOf("calendar-21-14" to DueDateChange(timestamp, later, timestamp)), changed.dueDateChanges)
+    }
+
+    @Test
+    fun calendarRowsWithTheSameNumericIdKeepIndependentDeadlineChanges() {
+        val forum = saved.calendarSchedules.single().copy(moduleId = 21)
+        val feedback = forum.copy(module = "feedback", instanceId = 7, moduleId = null, dueAt = timestamp.plusSeconds(3600))
+        val before = saved.copy(calendarSchedules = listOf(forum, feedback))
+        val later = timestamp.plusSeconds(7200)
+
+        val updated = before.copy(calendarSchedules = listOf(forum.copy(dueAt = later), feedback))
+            .withDueDateChangesFrom(before, timestamp)
+
+        assertEquals(mapOf("calendar-21-14" to DueDateChange(timestamp, later, timestamp)), updated.dueDateChanges)
+        val refreshed = updated.copy(calendarSchedules = listOf(feedback, forum.copy(dueAt = later)))
+            .withDueDateChangesFrom(updated, timestamp.plusSeconds(1))
+        assertEquals(updated.dueDateChanges, refreshed.dueDateChanges)
     }
 
     private fun savedJson() = JSONObject(DashboardSnapshotCodec.encode("test-session", saved).decodeToString())
