@@ -73,6 +73,7 @@ import app.scelesync.data.submissionTarget
 import app.scelesync.data.withoutSubmitted
 import app.scelesync.data.withSubmissionExtension
 import app.scelesync.updates.InboxEntry
+import app.scelesync.updates.InboxAvailability
 import app.scelesync.updates.UpdateDestination
 import app.scelesync.updates.withinInboxRetention
 import app.scelesync.widget.hasDeadlineWidget
@@ -100,20 +101,25 @@ internal fun SignedInScreen(
     updateDestination: UpdateDestination?,
     onUpdateOpened: () -> Unit,
     inbox: List<InboxEntry>,
-    onReadInbox: () -> Unit,
+    onReadInbox: (Set<String>) -> Unit,
     onMarkInboxEntryRead: (String) -> Unit,
     onRefreshSubmission: (SubmissionTarget, String?) -> Unit,
     mutedCourseIds: Set<Long>,
     notificationsActive: Boolean,
+    showGradeValues: Boolean,
     onMuteCourse: (Long, Boolean) -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(DashboardTab.HOME) }
     var courseId by rememberSaveable { mutableStateOf<Long?>(null) }
     var deadlineKey by rememberSaveable { mutableStateOf<String?>(null) }
     var gradeCourseId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var gradeItemId by rememberSaveable { mutableStateOf<Long?>(null) }
     var announcementId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAnnouncements by rememberSaveable { mutableStateOf(false) }
     var showInbox by rememberSaveable { mutableStateOf(false) }
+    var returnToInbox by rememberSaveable { mutableStateOf(false) }
+    val inboxState = rememberSaveableStateHolder()
+    var newInboxEntries by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var viewingSearchResult by rememberSaveable { mutableStateOf(false) }
@@ -138,9 +144,11 @@ internal fun SignedInScreen(
     }
     val openUpdate: (UpdateDestination) -> Unit = { destination ->
         destination.inboxEntryId?.let(onMarkInboxEntryRead)
+        returnToInbox = showInbox
         tab = if (destination.courseId != null) DashboardTab.GRADES else DashboardTab.DEADLINES
         gradeCourseId = destination.courseId
-        deadlineKey = destination.deadlineKey
+        gradeItemId = destination.gradeItemId
+        deadlineKey = destination.deadlineKey.takeIf { destination.courseId == null }
         announcementId = null
         showAnnouncements = false
         showInbox = false
@@ -154,11 +162,20 @@ internal fun SignedInScreen(
         courseDiscussionSubject = ""
         courseSectionId = null
     }
+    fun openInbox() {
+        if (showInbox) return
+        inboxState.removeState("inbox")
+        val unread = inbox.withinInboxRetention(Instant.now()).filter(InboxEntry::unread)
+        newInboxEntries = unread.map(InboxEntry::id)
+        onReadInbox(newInboxEntries.toSet())
+        showInbox = true
+    }
+
     LaunchedEffect(updateDestination) {
         val destination = updateDestination ?: return@LaunchedEffect
         if (destination.inbox) {
             showSearch = false
-            showInbox = true
+            openInbox()
         } else openUpdate(destination)
         onUpdateOpened()
     }
@@ -202,6 +219,8 @@ internal fun SignedInScreen(
     val picked = deadlines.firstOrNull { it.key == deadlineKey && (course == null || it.course.id == course.id) }
     val gradeCourse = state.courses.firstOrNull { it.id == gradeCourseId && !it.isTeaching }
     val viewingGrades = tab == DashboardTab.GRADES
+    val missingUpdateTarget = (viewingGrades && gradeCourseId != null && gradeCourse == null) ||
+        (tab == DashboardTab.DEADLINES && course == null && deadlineKey != null && picked == null)
     val opensLabel = stringResource(R.string.schedule_opens)
     val dueLabel = stringResource(R.string.due)
     val courseActivities = remember(outline) { outline?.sections.orEmpty().flatMap { it.activities }.associateBy { it.id } }
@@ -308,6 +327,13 @@ internal fun SignedInScreen(
         when {
             showSearch -> showSearch = false
             showInbox -> showInbox = false
+            returnToInbox -> {
+                returnToInbox = false
+                deadlineKey = null
+                gradeCourseId = null
+                gradeItemId = null
+                showInbox = true
+            }
             viewingSearchResult && courseActivityId == searchResultActivityId && courseSectionId == null -> {
                 viewingSearchResult = false
                 courseId = null
@@ -325,9 +351,12 @@ internal fun SignedInScreen(
             announcementId != null -> announcementId = null
             activity != null -> courseActivityId = null
             section != null -> courseSectionId = null
-            picked != null -> deadlineKey = null
+            picked != null || missingUpdateTarget && !viewingGrades -> deadlineKey = null
             showAnnouncements -> showAnnouncements = false
-            viewingGrades && gradeCourseId != null -> gradeCourseId = null
+            viewingGrades && gradeCourseId != null -> {
+                gradeCourseId = null
+                gradeItemId = null
+            }
             course != null -> courseId = null
             else -> tab = DashboardTab.HOME
         }
@@ -420,9 +449,46 @@ internal fun SignedInScreen(
             return@BoxWithConstraints
         }
         if (showInbox) {
+            val availability = remember(deadlines, state.courses, state.gradeReports, state.gradeErrors) {
+                InboxAvailability(
+                    deadlines = deadlines,
+                    gradeCourseIds = state.courses.filterNot(Course::isTeaching).mapTo(HashSet(), Course::id),
+                    gradeReports = state.gradeReports,
+                    restrictedGradeCourses = state.gradeErrors.entries.mapNotNullTo(HashSet()) { (courseId, error) ->
+                        courseId.takeIf { error == R.string.error_access }
+                    },
+                )
+            }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                    NotificationInboxScreen(inbox, onBack, openUpdate, onOpenSettings, onReadInbox)
+                    inboxState.SaveableStateProvider("inbox") {
+                        NotificationInboxScreen(
+                            entries = inbox,
+                            openedUnread = newInboxEntries,
+                            showGradeValues = showGradeValues,
+                            onBack = onBack,
+                            onOpen = openUpdate,
+                            canOpen = availability::canOpen,
+                            onOpenSettings = onOpenSettings,
+                            onReadInbox = onReadInbox,
+                        )
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
+        if (missingUpdateTarget) {
+            Column(
+                Modifier.widthIn(max = 760.dp).fillMaxSize().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+                }
+                if (state.isSyncing && state.syncedAt == null) {
+                    LoadingStatus(if (viewingGrades) R.string.fetching_grades else R.string.checking_activity_details)
+                } else {
+                    LoadNotice(stringResource(R.string.update_target_unavailable), { onRefresh(true) }, !state.isSyncing)
                 }
             }
             return@BoxWithConstraints
@@ -477,6 +543,7 @@ internal fun SignedInScreen(
         val selectTab: (DashboardTab) -> Unit = { option ->
             if (tab != option || showAnnouncements) {
                 tab = option
+                returnToInbox = false
                 showAnnouncements = false
                 announcementId = null
                 viewingSearchResult = false
@@ -531,7 +598,7 @@ internal fun SignedInScreen(
                     onRefresh = { onRefresh(true) },
                     onSignOut = onSignOut,
                     onOpenSettings = onOpenSettings,
-                    onOpenInbox = { showInbox = true },
+                    onOpenInbox = ::openInbox,
                     onOpenSearch = { showSearch = true },
                     showSearchAction = tab != DashboardTab.HOME || browsingAnnouncements,
                     currentTime = now,
@@ -598,8 +665,16 @@ internal fun SignedInScreen(
                 } else if (shownTab == DashboardTab.GRADES) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                         GradesScreen(
-                            state, gradeCourse, { gradeCourseId = it }, onBack,
+                            state, gradeCourse, {
+                                gradeCourseId = it
+                                gradeItemId = null
+                            }, onBack,
                             Modifier.widthIn(max = 760.dp),
+                            updates = inbox,
+                            showGradeValues = showGradeValues,
+                            backLabel = if (returnToInbox) R.string.back_to_inbox else R.string.back_to_grades,
+                            targetItemId = gradeItemId,
+                            onTargetOpened = { gradeItemId = null },
                             onRetry = { onRefreshGrades(gradeCourse?.id, true) },
                             refreshAction = if (gradeCourse == null) null else {
                                 {

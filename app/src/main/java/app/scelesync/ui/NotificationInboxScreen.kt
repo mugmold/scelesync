@@ -1,6 +1,5 @@
 package app.scelesync.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,10 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -33,10 +30,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.scelesync.R
 import app.scelesync.updates.InboxEntry
 import app.scelesync.updates.InboxCategory
@@ -46,10 +44,13 @@ import app.scelesync.updates.withinInboxRetention
 @Composable
 internal fun NotificationInboxScreen(
     entries: List<InboxEntry>,
+    openedUnread: List<String>,
+    showGradeValues: Boolean,
     onBack: () -> Unit,
     onOpen: (UpdateDestination) -> Unit,
+    canOpen: (UpdateDestination) -> Boolean,
     onOpenSettings: () -> Unit,
-    onReadInbox: () -> Unit,
+    onReadInbox: (Set<String>) -> Unit,
 ) {
     val now = LocalDisplayNow.current
     val visible = remember(entries, now) { entries.withinInboxRetention(now) }
@@ -57,13 +58,16 @@ internal fun NotificationInboxScreen(
     var category by rememberSaveable { mutableStateOf<InboxCategory?>(null) }
     val filtered = remember(visible, category) {
         val selected = category
-        if (selected == null) visible else visible.filter { it.category == selected }
+        if (selected == null) visible else visible.filter { it.matches(selected) }
     }
-    var newThisVisit by remember { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(unreadIds) {
+    var newThisVisit by rememberSaveable { mutableStateOf(openedUnread) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(unreadIds, lifecycle) {
         if (unreadIds.isNotEmpty()) {
-            newThisVisit = newThisVisit + unreadIds
-            onReadInbox()
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                newThisVisit = (newThisVisit + unreadIds).distinct()
+                onReadInbox(unreadIds)
+            }
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -114,39 +118,63 @@ internal fun NotificationInboxScreen(
             }
             items(filtered, key = InboxEntry::id) { entry ->
                 val isNew = entry.unread || entry.id in newThisVisit
-                val newLabel = stringResource(R.string.notification_new)
                 Surface(
-                    onClick = { onOpen(entry.message.destination.copy(inboxEntryId = entry.id)) },
                     shape = MaterialTheme.shapes.medium,
                     color = if (isNew) MaterialTheme.colorScheme.surfaceContainerHigh
                     else MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth().semantics {
-                        if (isNew) stateDescription = newLabel
-                    },
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (isNew) {
-                                Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.error, CircleShape))
-                            }
                             Text(
                                 entry.message.title,
+                                modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = if (isNew) FontWeight.SemiBold else null,
                             )
+                            if (isNew) {
+                                Text(
+                                    stringResource(R.string.notification_new),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                         Text(entry.message.body, style = MaterialTheme.typography.bodyMedium)
+                        val grade = entry.message.grade
+                        val score = grade?.score.takeIf { showGradeValues }
+                        if (score != null) {
+                            val previous = grade?.previousScore
+                            Text(
+                                if (previous == null) stringResource(R.string.inbox_grade_score, score)
+                                else stringResource(R.string.inbox_grade_comparison, previous, score),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         Text(
                             localDeadline(entry.postedAt),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        val destinations = entry.openDestinations(category, canOpen)
+                        if (destinations.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                destinations.forEach { InboxOpenButton(it, onOpen) }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun InboxOpenButton(destination: UpdateDestination, onOpen: (UpdateDestination) -> Unit) {
+    val label = if (destination.courseId == null) R.string.inbox_open_deadline else R.string.inbox_open_grades
+    TextButton(onClick = { onOpen(destination) }) { Text(stringResource(label)) }
 }

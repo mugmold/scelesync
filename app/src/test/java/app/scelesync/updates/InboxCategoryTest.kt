@@ -1,14 +1,104 @@
 package app.scelesync.updates
 
 import app.scelesync.data.Course
+import app.scelesync.data.CourseGradeReport
 import app.scelesync.data.Deadline
+import app.scelesync.data.GradeItem
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InboxCategoryTest {
+    @Test
+    fun inboxActionsDistinguishAnUnloadedReportFromRestrictedOrRemovedContent() {
+        val deadline = Deadline("activity-7", "Quiz", Course(3, "Course", "CO"), "quiz", Instant.EPOCH, null)
+        val grade = GradeItem(42, "Quiz", "mod", "quiz", "90", "", "", "")
+        val availability = InboxAvailability(
+            deadlines = listOf(deadline),
+            gradeCourseIds = setOf(3, 4, 5),
+            gradeReports = mapOf(3L to CourseGradeReport(listOf(grade), Instant.EPOCH)),
+            restrictedGradeCourses = setOf(4),
+        )
+
+        assertTrue(availability.canOpen(UpdateDestination(deadline.key, null)))
+        assertFalse(availability.canOpen(UpdateDestination("removed", null)))
+        assertTrue(availability.canOpen(UpdateDestination(null, 3, gradeItemId = 42)))
+        assertFalse(availability.canOpen(UpdateDestination(null, 3, gradeItemId = 43)))
+        assertFalse(availability.canOpen(UpdateDestination(null, 4, gradeItemId = 42)))
+        assertTrue(availability.canOpen(UpdateDestination(null, 5, gradeItemId = 42)))
+        assertFalse(availability.canOpen(UpdateDestination(null, 6, gradeItemId = 42)))
+    }
+
+    @Test
+    fun combinedUpdateIsReachableThroughBothFiltersAndOpensTheSelectedSubject() {
+        val destination = UpdateDestination("activity-7", 3, gradeItemId = 42)
+        val grade = InboxGrade(GradeChange.CHANGED, "90", "82")
+        val original = InboxEntry("combined", Instant.EPOCH, InboxMessage("Updated", "Quiz", destination, grade))
+        val entry = original.toJson().inboxEntry()
+
+        assertTrue(entry.matches(InboxCategory.Deadlines))
+        assertTrue(entry.matches(InboxCategory.Grades))
+        assertFalse(entry.matches(InboxCategory.Reminders))
+        assertEquals(UpdateDestination("activity-7", null, "combined"), entry.destinationFor(InboxCategory.Deadlines))
+        assertEquals(destination.copy(inboxEntryId = "combined"), entry.destinationFor(InboxCategory.Grades))
+        assertEquals(destination.copy(inboxEntryId = "combined"), entry.destinationFor(null))
+        assertEquals(
+            listOf(UpdateDestination("activity-7", null, "combined"), destination.copy(inboxEntryId = "combined")),
+            entry.openDestinations(InboxCategory.Deadlines) { true },
+        )
+        assertEquals(listOf(destination.copy(inboxEntryId = "combined")), entry.openDestinations(null) { it.courseId != null })
+        assertTrue(entry.openDestinations(null) { false }.isEmpty())
+    }
+
+    @Test
+    fun gradeMarkersUseTheLatestRetainedUpdateForTheSameCourseAndItem() {
+        val now = Instant.parse("2026-12-22T12:00:00Z")
+        val destination = UpdateDestination(null, 3, gradeItemId = 42)
+        val grade = InboxGrade(GradeChange.CHANGED, "90", "82")
+        val latest = InboxEntry("latest", now, InboxMessage("Updated", "Quiz", destination, grade))
+        val otherCourse = latest.copy(message = latest.message.copy(destination = destination.copy(courseId = 4)))
+        val older = latest.copy(id = "older", postedAt = now.minusSeconds(60))
+        val expired = latest.copy(
+            id = "expired", postedAt = Instant.EPOCH,
+            message = latest.message.copy(destination = destination.copy(gradeItemId = 43)),
+        )
+
+        assertEquals(mapOf(42L to latest), listOf(otherCourse, latest, older, expired).recentGradeUpdates(3, now))
+    }
+
+    @Test
+    fun retainsGradeScoresOnlyForEnabledPublishedUpdates() {
+        val update = SceleUpdate.GradeChanged(
+            3, 42, "Quiz", "90", "Course", GradeChange.CHANGED, previousScore = "82",
+        )
+
+        assertEquals(InboxGrade(GradeChange.CHANGED, "90", "82"), update.inboxGrade(showScores = true))
+        assertEquals(InboxGrade(GradeChange.CHANGED, null, null), update.inboxGrade(showScores = false))
+        assertEquals(InboxGrade(GradeChange.HIDDEN, null, null), update.copy(kind = GradeChange.HIDDEN).inboxGrade(showScores = true))
+    }
+
+    @Test
+    fun gradeHistoryPreservesTheExactDestinationAndAllowedComparison() {
+        val destination = UpdateDestination(null, 3, gradeItemId = 42)
+        val grade = InboxGrade(GradeChange.CHANGED, "90", "82")
+        val entry = InboxEntry("1", Instant.EPOCH, InboxMessage("Grade updated", "Quiz", destination, grade))
+
+        assertEquals(entry, entry.toJson().inboxEntry())
+        assertEquals(InboxCategory.Grades, entry.category)
+
+        val hidden = entry.toJson().put("gradeKind", GradeChange.HIDDEN.name).inboxEntry()
+        assertEquals(InboxGrade(GradeChange.HIDDEN, null, null), hidden.message.grade)
+        val legacy = entry.toJson().apply {
+            remove("gradeItemId")
+            remove("gradeKind")
+        }.inboxEntry()
+        assertEquals(UpdateDestination(null, 3), legacy.message.destination)
+        assertNull(legacy.message.grade)
+    }
+
     @Test
     fun classifiesSavedEntriesWithoutDependingOnTheNotificationTitle() {
         val posted = Instant.parse("2026-12-22T12:00:00Z")

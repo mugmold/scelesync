@@ -107,7 +107,7 @@ class DeadlineReminderTest {
         val message = InboxMessage("Deadline reminder", "Lab", UpdateDestination(deadline.key, null))
         val new = InboxEntry("new", due, message)
         val other = InboxEntry("other", due, message)
-        val updated = listOf(new, other).readEntry("new")
+        val updated = listOf(new, other).readEntries(setOf("new"))
 
         assertFalse(updated.first().toJson().inboxEntry().unread)
         assertTrue(updated.last().toJson().inboxEntry().unread)
@@ -121,10 +121,24 @@ class DeadlineReminderTest {
         val older = InboxEntry("old", due.minusSeconds(1), message, unread = false)
         val newer = InboxEntry("new", due, message)
 
-        val updated = listOf(newer, older).readAllEntries()
+        val updated = listOf(newer, older).readEntries(setOf("new"))
 
         assertEquals(listOf(newer.copy(unread = false), older), updated)
         assertTrue(updated.none(InboxEntry::unread))
+    }
+
+    @Test
+    fun savingTheReadStateDoesNotConsumeAnUpdateThatArrivedAfterTheInboxClosed() {
+        val message = InboxMessage("Deadline reminder", "Lab", UpdateDestination(deadline.key, null))
+        val seen = InboxEntry("seen", due, message)
+        val arrivedAfterClosing = InboxEntry("later", due.plusSeconds(1), message)
+        val current = listOf(arrivedAfterClosing, seen)
+
+        val saved = current.readEntries(setOf(seen.id))
+
+        assertEquals(listOf(arrivedAfterClosing, seen.copy(unread = false)), saved)
+        assertTrue(saved.first().toJson().inboxEntry().unread)
+        assertFalse(saved.last().toJson().inboxEntry().unread)
     }
 
     @Test

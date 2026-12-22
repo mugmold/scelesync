@@ -156,22 +156,16 @@ internal class SceleViewModel(
         launchRefresh(loading) { syncDashboard(active, loading, plan) }
     }
 
-    fun markInboxEntryRead(id: String) {
-        val active = session ?: return
-        viewModelScope.launch {
-            try {
-                updates.markInboxEntryRead(active.account.id, id) { session === active }
-            } catch (_: LocalStorageException) {
-                // keep the entry unread if the local change could not be saved
-            }
-        }
-    }
+    fun markInboxEntryRead(id: String) = readInbox(setOf(id))
 
-    fun readInbox() {
+    fun readInbox(ids: Set<String>) {
         val active = session ?: return
-        viewModelScope.launch {
+        if (ids.isEmpty()) return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                updates.loadInbox(active.account.id, markAllRead = true) { session === active }
+                withContext(NonCancellable) {
+                    updates.markInboxRead(active.account.id, ids) { session === active }
+                }
             } catch (_: LocalStorageException) {
                 // retain the visible history if the local change could not be saved
             }

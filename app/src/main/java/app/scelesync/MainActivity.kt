@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                             onRefreshSubmission = model::refreshSubmission,
                             mutedCourseIds = settings.mutedCourseIds,
                             notificationsActive = settings.notificationsActive,
+                            showGradeValues = settings.showGradeValues,
                             onMuteCourse = services.updates::setCourseMuted,
                         )
                     }

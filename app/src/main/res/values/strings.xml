@@ -209,7 +209,16 @@
     <string name="enable_update_notifications">Allow SceleSync notifications</string>
     <string name="enable_update_notifications_hint">Turn off to stop all SceleSync notifications and background checks.</string>
     <string name="show_grade_values">Show grade scores in notifications</string>
-    <string name="show_grade_values_hint">Include the score with the grade item title.</string>
+    <string name="show_grade_values_hint">Include scores in Android alerts and Inbox updates.</string>
+    <string name="inbox_grade_score">Grade %1$s</string>
+    <string name="inbox_grade_comparison">Previous grade %1$s · New grade %2$s</string>
+    <string name="grade_previous_score">Previous grade %1$s</string>
+    <string name="grade_item_unavailable">This grade item isn’t in the current course report.</string>
+    <string name="grade_and_deadline_updated">Grade and deadline updated</string>
+    <string name="back_to_inbox">Back to Inbox</string>
+    <string name="inbox_open_deadline">Open deadline</string>
+    <string name="inbox_open_grades">Open grades</string>
+    <string name="update_target_unavailable">This item isn’t available in your current course data.</string>
     <string name="notifications_blocked">Android is blocking SceleSync notifications.</string>
     <string name="open_android_notification_settings">Open Android notification settings</string>
     <string name="notification_prompt_title">Stay up to date</string>
@@ -282,8 +291,6 @@
     <string name="notification_activity_renamed">The activity was renamed.</string>
     <string name="notification_grade">%1$s in %2$s</string>
     <string name="notification_grade_hidden">Your grade for %1$s in %2$s is no longer visible.</string>
-    <string name="grade_notification_details">%1$s\nGrade %2$s</string>
-    <string name="grade_notification_comparison">%1$s\nPrevious grade %2$s · New grade %3$s</string>
     <string name="new_grade">New grade</string>
     <string name="grade_hidden">Grade hidden</string>
     <string name="grade_updated">Grade updated</string>

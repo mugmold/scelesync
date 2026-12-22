@@ -206,16 +206,16 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
 
     suspend fun loadInbox(
         accountId: Long,
-        markAllRead: Boolean = false,
         isCurrentAccount: () -> Boolean = { true },
     ) {
-        inbox.load(accountId, markAllRead, isCurrentAccount)
-        if (!isCurrentAccount()) return
-        if (markAllRead) notifications.clearQuietSummary() else scheduleQuietSummary()
+        inbox.load(accountId, isCurrentAccount)
+        if (isCurrentAccount()) scheduleQuietSummary()
     }
 
-    suspend fun markInboxEntryRead(accountId: Long, id: String, isCurrentAccount: () -> Boolean) =
-        inbox.markRead(accountId, id, isCurrentAccount)
+    suspend fun markInboxRead(accountId: Long, ids: Set<String>, isCurrentAccount: () -> Boolean) {
+        val allRead = inbox.markRead(accountId, ids, isCurrentAccount)
+        if (allRead && isCurrentAccount()) notifications.clearQuietSummary()
+    }
 
     fun reconcileSubmission(key: String, check: SubmissionCheck, dates: ReminderDates? = null) {
         if (check.status == SubmissionStatus.SUBMITTED) {

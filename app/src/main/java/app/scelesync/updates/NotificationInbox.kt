@@ -2,6 +2,7 @@ package app.scelesync.updates
 
 import app.scelesync.data.Deadline
 import app.scelesync.data.EncryptedFile
+import app.scelesync.data.CourseGradeReport
 import java.io.File
 import java.time.Duration
 import java.time.Instant
@@ -13,9 +14,38 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-internal data class InboxMessage(val title: String, val body: String, val destination: UpdateDestination)
+internal data class InboxMessage(
+    val title: String, val body: String, val destination: UpdateDestination, val grade: InboxGrade? = null,
+)
+
+internal data class InboxGrade(val kind: GradeChange, val score: String?, val previousScore: String?)
+
+internal fun SceleUpdate.GradeChanged.inboxGrade(showScores: Boolean): InboxGrade {
+    val visibleScore = score.takeIf { showScores && kind != GradeChange.HIDDEN }
+    return InboxGrade(kind, visibleScore, previousScore.takeIf { visibleScore != null })
+}
 
 internal enum class InboxCategory { Deadlines, Reminders, Grades }
+
+internal class InboxAvailability(
+    deadlines: List<Deadline>,
+    gradeCourseIds: Set<Long>,
+    gradeReports: Map<Long, CourseGradeReport>,
+    restrictedGradeCourses: Set<Long>,
+) {
+    private val deadlineKeys = deadlines.mapTo(HashSet(), Deadline::key)
+    private val gradeItemsByCourse = (gradeCourseIds - restrictedGradeCourses).associateWith { courseId ->
+        gradeReports[courseId]?.items?.mapTo(HashSet()) { it.id }
+    }
+
+    fun canOpen(destination: UpdateDestination): Boolean {
+        val courseId = destination.courseId ?: return destination.deadlineKey in deadlineKeys
+        if (courseId !in gradeItemsByCourse) return false
+
+        val knownItems = gradeItemsByCourse[courseId]
+        return destination.gradeItemId == null || knownItems == null || destination.gradeItemId in knownItems
+    }
+}
 
 internal data class QuietInboxUpdate(val generation: String, val courseId: Long)
 
@@ -33,16 +63,43 @@ internal data class InboxEntry(
             message.destination.courseId != null -> InboxCategory.Grades
             else -> InboxCategory.Deadlines
         }
+
+    fun matches(filter: InboxCategory): Boolean =
+        category == filter || filter == InboxCategory.Deadlines && hasCombinedUpdates
+
+    fun destinationFor(filter: InboxCategory?): UpdateDestination {
+        val destination = message.destination.copy(inboxEntryId = id)
+        return if (filter == InboxCategory.Deadlines && hasCombinedUpdates) {
+            destination.copy(courseId = null, gradeItemId = null)
+        } else destination
+    }
+
+    fun openDestinations(filter: InboxCategory?, canOpen: (UpdateDestination) -> Boolean): List<UpdateDestination> {
+        val primary = destinationFor(filter)
+        if (!hasCombinedUpdates) return listOf(primary).filter(canOpen)
+
+        val other = if (primary.courseId == null) InboxCategory.Grades else InboxCategory.Deadlines
+        return listOf(primary, destinationFor(other)).filter(canOpen)
+    }
+
+    private val hasCombinedUpdates: Boolean
+        get() = category == InboxCategory.Grades && message.destination.deadlineKey != null
 }
 
 internal fun List<InboxEntry>.withinInboxRetention(now: Instant): List<InboxEntry> =
     filter { it.postedAt > now.minus(Duration.ofDays(30)) }
 
-internal fun List<InboxEntry>.readEntry(id: String): List<InboxEntry> =
-    map { if (it.id == id && it.unread) it.copy(unread = false) else it }
+internal fun List<InboxEntry>.recentGradeUpdates(courseId: Long, now: Instant): Map<Long, InboxEntry> =
+    buildMap {
+        for (entry in withinInboxRetention(now)) {
+            val destination = entry.message.destination
+            val itemId = destination.gradeItemId ?: continue
+            if (destination.courseId == courseId && entry.message.grade != null) putIfAbsent(itemId, entry)
+        }
+    }
 
-internal fun List<InboxEntry>.readAllEntries(): List<InboxEntry> =
-    if (none(InboxEntry::unread)) this else map { if (it.unread) it.copy(unread = false) else it }
+internal fun List<InboxEntry>.readEntries(ids: Set<String>): List<InboxEntry> =
+    map { if (it.unread && it.id in ids) it.copy(unread = false) else it }
 
 internal fun InboxEntry.needsQuietSummary(
     now: Instant,
@@ -71,18 +128,16 @@ internal class NotificationInbox(private val directory: File) {
 
     suspend fun load(
         accountId: Long,
-        markAllRead: Boolean = false,
         isCurrentAccount: () -> Boolean = { true },
     ) = lock.withLock {
-        if (isCurrentAccount()) loadLocked(accountId, Instant.now(), markAllRead)
+        if (isCurrentAccount()) loadLocked(accountId, Instant.now())
     }
 
-    private suspend fun loadLocked(accountId: Long, now: Instant, markAllRead: Boolean = false) {
+    private suspend fun loadLocked(accountId: Long, now: Instant) {
         val current = if (owner == accountId) entries.value else read(accountId)
         val kept = current.withinInboxRetention(now)
-        val updated = if (markAllRead) kept.readAllEntries() else kept
-        if (updated != current) write(accountId, updated)
-        entries.value = updated
+        if (kept != current) write(accountId, kept)
+        entries.value = kept
         owner = accountId
     }
 
@@ -91,12 +146,13 @@ internal class NotificationInbox(private val directory: File) {
         write(accountId, listOf(entry) + entries.value)
     }
 
-    suspend fun markRead(accountId: Long, id: String, isCurrentAccount: () -> Boolean) = lock.withLock {
-        if (!isCurrentAccount()) return@withLock
+    suspend fun markRead(accountId: Long, ids: Set<String>, isCurrentAccount: () -> Boolean): Boolean = lock.withLock {
+        if (!isCurrentAccount()) return@withLock false
         loadLocked(accountId, Instant.now())
         val current = entries.value
-        val updated = current.readEntry(id)
+        val updated = current.readEntries(ids)
         if (updated != current) write(accountId, updated)
+        updated.none(InboxEntry::unread)
     }
 
     suspend fun summarizeQuietUpdates(
@@ -149,17 +205,27 @@ internal fun InboxEntry.toJson() = JSONObject()
     .put("quietGeneration", quietUpdate?.generation).put("quietCourse", quietUpdate?.courseId)
     .put("title", message.title).put("body", message.body)
     .put("deadlineKey", message.destination.deadlineKey).put("courseId", message.destination.courseId)
+    .put("gradeItemId", message.destination.gradeItemId)
+    .put("gradeKind", message.grade?.kind?.name)
+    .put("score", message.grade?.score).put("previousScore", message.grade?.previousScore)
     .put("reminderDue", reminder?.dueAt?.epochSecond).put("reminderWindow", reminder?.window?.name)
 
 internal fun JSONObject.inboxEntry(): InboxEntry {
     val postedAt = Instant.ofEpochSecond(getLong("postedAt"))
-    val destination = UpdateDestination(opt("deadlineKey") as? String, optLong("courseId").takeIf { it > 0 })
+    val destination = UpdateDestination(
+        opt("deadlineKey") as? String, optLong("courseId").takeIf { it > 0 },
+        gradeItemId = optLong("gradeItemId").takeIf { it > 0 },
+    )
+    val grade = GradeChange.entries.firstOrNull { it.name == optString("gradeKind") }?.let { kind ->
+        val score = (opt("score") as? String).takeUnless { kind == GradeChange.HIDDEN }
+        InboxGrade(kind, score, (opt("previousScore") as? String).takeIf { score != null })
+    }
     val window = ReminderWindow.entries.firstOrNull { it.name == optString("reminderWindow") }
     val reminder = if (window == null || destination.deadlineKey == null) null else ReminderDelivery(
         destination.deadlineKey, Instant.ofEpochSecond(getLong("reminderDue")), window, postedAt,
     )
     return InboxEntry(
-        getString("id"), postedAt, InboxMessage(getString("title"), getString("body"), destination),
+        getString("id"), postedAt, InboxMessage(getString("title"), getString("body"), destination, grade),
         reminder, unread = optBoolean("unread"),
         quietUpdate = (opt("quietGeneration") as? String)?.let { generation ->
             optLong("quietCourse").takeIf { it > 0 }?.let { QuietInboxUpdate(generation, it) }

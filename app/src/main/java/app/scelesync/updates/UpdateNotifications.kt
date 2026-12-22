@@ -16,13 +16,10 @@ import app.scelesync.MainActivity
 import app.scelesync.R
 import java.time.Instant
 import java.time.Duration
-import java.time.ZoneId
-import android.text.format.DateFormat
-import app.scelesync.data.displayCalendarDate
-import app.scelesync.data.displayClock
 
 internal data class UpdateDestination(
     val deadlineKey: String?, val courseId: Long?, val inboxEntryId: String? = null, val inbox: Boolean = false,
+    val gradeItemId: Long? = null,
 ) {
     companion object {
         fun from(intent: Intent, generation: String?): UpdateDestination? {
@@ -34,11 +31,31 @@ internal data class UpdateDestination(
             return when (path.firstOrNull()) {
                 "inbox" -> UpdateDestination(null, null, inbox = true)
                 "deadlines" -> path.getOrNull(1)?.let { UpdateDestination(it, null, inboxId) }
-                "grades" -> path.getOrNull(1)?.toLongOrNull()?.let { UpdateDestination(null, it, inboxId) }
+                "grades" -> path.getOrNull(1)?.toLongOrNull()?.let {
+                    UpdateDestination(null, it, inboxId, gradeItemId = path.getOrNull(2)?.toLongOrNull())
+                }
                 else -> null
             }
         }
     }
+}
+
+private fun updateIntent(context: Context, destination: UpdateDestination, generation: String): Intent {
+    val path = Uri.Builder().scheme("scelesync").authority("updates")
+    when {
+        destination.inbox -> path.appendPath("inbox")
+        destination.courseId != null -> {
+            path.appendPath("grades").appendPath(destination.courseId.toString())
+            destination.gradeItemId?.let { path.appendPath(it.toString()) }
+        }
+        else -> path.appendPath("deadlines").appendPath(requireNotNull(destination.deadlineKey))
+    }
+    destination.inboxEntryId?.let { path.appendQueryParameter(INBOX_ENTRY, it) }
+
+    return Intent(context, MainActivity::class.java)
+        .setData(path.build())
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .putExtra(EXTRA_GENERATION, generation)
 }
 
 internal class UpdateNotifications(private val context: Context) {
@@ -61,73 +78,13 @@ internal class UpdateNotifications(private val context: Context) {
     ): InboxMessage? {
         if (!allowed()) return null
 
-        val path = Uri.Builder().scheme("scelesync").authority("updates")
-        val headline: Int
-        val tag: String
-        val score: String?
-        val message: String
-        val inboxMessage: String
-        val destination: UpdateDestination
-        val activityName = update.title.ifBlank { context.getString(R.string.untitled_notification_activity) }
-        when (update) {
-            is SceleUpdate.DeadlineChanged -> {
-                path.appendPath("deadlines").appendPath(update.key)
-                headline = if (update.isNew) R.string.new_deadline else R.string.deadline_updated
-                tag = "$DEADLINE_TAG${update.key}"
-                score = null
-                val course = update.courseTitle.ifBlank { context.getString(R.string.unnamed_course) }
-                message = deadlineMessage(update, activityName, course)
-                inboxMessage = message
-                destination = UpdateDestination(update.key, null)
-            }
-            is SceleUpdate.DeadlineReminder -> {
-                val delivery = update.delivery
-                path.appendPath("deadlines").appendPath(delivery.deadlineKey)
-                headline = R.string.deadline_reminder
-                tag = "$REMINDER_TAG${delivery.deadlineKey}"
-                score = null
-                val course = update.courseTitle.ifBlank { context.getString(R.string.unnamed_course) }
-                val template = if (update.confirmedPending) R.string.notification_deadline_reminder
-                else R.string.notification_deadline_notice
-                message = context.getString(template, activityName, course, delivery.dueAt.notificationDate())
-                inboxMessage = message
-                destination = UpdateDestination(delivery.deadlineKey, null)
-            }
-            is SceleUpdate.GradeChanged -> {
-                path.appendPath("grades").appendPath(update.courseId.toString()).appendPath(update.itemId.toString())
-                headline = when (update.kind) {
-                    GradeChange.NEW -> R.string.new_grade
-                    GradeChange.CHANGED -> R.string.grade_updated
-                    GradeChange.HIDDEN -> R.string.grade_hidden
-                }
-                tag = GradeNotificationId(update.courseId, update.itemId).tag
-                score = update.score.takeIf { showGradeValues }
-                val course = update.courseTitle.ifBlank { context.getString(R.string.unnamed_course) }
-                val sentence = if (update.kind == GradeChange.HIDDEN) {
-                    context.getString(R.string.notification_grade_hidden, activityName, course)
-                } else {
-                    context.getString(R.string.notification_grade, activityName, course)
-                }
-                val deadline = update.deadline?.let { deadlineTimes(it).joinToString("\n") }
-                inboxMessage = listOfNotNull(sentence, deadline).joinToString("\n")
-                destination = UpdateDestination(null, update.courseId)
-                val previous = update.previousScore
-                val gradeMessage = when {
-                    score == null -> sentence
-                    previous != null -> context.getString(R.string.grade_notification_comparison, sentence, previous, score)
-                    else -> context.getString(R.string.grade_notification_details, sentence, score)
-                }
-                message = listOfNotNull(gradeMessage, deadline).joinToString("\n")
-            }
-        }
-        val heading = context.getString(headline)
-        val entry = InboxMessage(heading, inboxMessage, destination)
+        val presentation = update.presentation(context, showGradeValues)
+        val entry = presentation.inbox
         if (!alert) return entry
 
-        val intent = Intent(context, MainActivity::class.java)
-            .setData(path.appendQueryParameter(INBOX_ENTRY, inboxId).build())
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_GENERATION, generation)
+        val heading = entry.title
+        val message = presentation.body
+        val intent = updateIntent(context, entry.destination.copy(inboxEntryId = inboxId), generation)
         val tap = PendingIntent.getActivity(
             context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -142,7 +99,7 @@ internal class UpdateNotifications(private val context: Context) {
             .setStyle(Notification.BigTextStyle().bigText(message))
             .addExtras(Bundle().apply {
                 putLong(EXTRA_NOTIFICATION_COURSE, update.courseId)
-                putString(EXTRA_GRADE_SCORE, score)
+                putString(EXTRA_GRADE_SCORE, entry.grade?.score)
                 if (update is SceleUpdate.GradeChanged) {
                     putBoolean(EXTRA_GRADE_ITEM, true)
                     putBoolean(EXTRA_GRADE_HIDDEN, update.kind == GradeChange.HIDDEN)
@@ -163,59 +120,18 @@ internal class UpdateNotifications(private val context: Context) {
             builder.setTimeoutAfter(Duration.between(Instant.now(), update.delivery.dueAt).toMillis().coerceAtLeast(1))
         }
         return try {
-            manager.notify(tag, NOTIFICATION_ID, builder.build())
+            manager.notify(presentation.tag, NOTIFICATION_ID, builder.build())
             entry
         } catch (_: SecurityException) {
             null
         }
     }
 
-    private fun deadlineMessage(update: SceleUpdate.DeadlineChanged, activityName: String, course: String): String {
-        val summary = if (update.isNew) R.string.notification_deadline_added else R.string.notification_deadline_changed
-        return (listOf(context.getString(summary, activityName, course)) + deadlineTimes(update)).joinToString("\n")
-    }
-
-    private fun deadlineTimes(update: SceleUpdate.DeadlineChanged): List<String> =
-        buildList {
-            val opening = update.announcedOpening
-            if (update.isNew && opening != null) add(context.getString(R.string.notification_activity_opens, opening.notificationDate()))
-            when (update.openingChange) {
-                OpeningChange.NOW_OPEN -> add(context.getString(R.string.notification_activity_now_open))
-                OpeningChange.NO_LONGER_OPEN -> opening?.let {
-                    add(context.getString(R.string.notification_opening_moved, it.notificationDate()))
-                }
-                null -> Unit
-            }
-            val previousDueAt = update.previousDueAt
-            if (previousDueAt == null) {
-                add(context.getString(R.string.notification_due_at, update.dueAt.notificationDate()))
-            } else {
-                val moved = if (update.dueAt.isAfter(previousDueAt)) {
-                    R.string.notification_deadline_moved_later
-                } else {
-                    R.string.notification_deadline_moved_earlier
-                }
-                add(context.getString(moved, update.dueAt.notificationDate()))
-            }
-            if (update.titleChanged) add(context.getString(R.string.notification_activity_renamed))
-        }
-
-    private fun Instant.notificationDate(): String {
-        val zone = ZoneId.systemDefault()
-        val date = atZone(zone)
-        val day = date.toLocalDate().displayCalendarDate(Instant.now().atZone(zone).toLocalDate())
-        return context.getString(R.string.due_at, day,
-            date.toLocalTime().displayClock(DateFormat.is24HourFormat(context)))
-    }
-
     @SuppressLint("MissingPermission")
     fun postQuietSummary(generation: String, count: Int, batchId: String): Boolean {
         if (!allowed()) return false
 
-        val intent = Intent(context, MainActivity::class.java)
-            .setData(Uri.Builder().scheme("scelesync").authority("updates").appendPath("inbox").build())
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_GENERATION, generation)
+        val intent = updateIntent(context, UpdateDestination(null, null, inbox = true), generation)
         val tap = PendingIntent.getActivity(
             context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -351,8 +267,8 @@ internal data class GradeNotificationId(val course: Long, val item: Long) {
 
 private const val EXTRA_QUIET_BATCH = "scelesync.quietBatch"
 private const val QUIET_SUMMARY_TAG = "quiet-summary"
-private const val DEADLINE_TAG = "deadline/"
-private const val REMINDER_TAG = "reminder/"
+internal const val DEADLINE_TAG = "deadline/"
+internal const val REMINDER_TAG = "reminder/"
 private const val GRADE_TAG = "grade/"
 
 private const val EXTRA_GENERATION = "app.scelesync.updateGeneration"

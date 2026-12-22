@@ -61,11 +61,12 @@ internal fun SceleScreen(
     updateDestination: UpdateDestination?,
     onUpdateOpened: () -> Unit,
     inbox: List<InboxEntry>,
-    onReadInbox: () -> Unit,
+    onReadInbox: (Set<String>) -> Unit,
     onMarkInboxEntryRead: (String) -> Unit,
     onRefreshSubmission: (SubmissionTarget, String?) -> Unit,
     mutedCourseIds: Set<Long>,
     notificationsActive: Boolean,
+    showGradeValues: Boolean,
     onMuteCourse: (Long, Boolean) -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -100,6 +101,7 @@ internal fun SceleScreen(
                     onRefreshSubmission = onRefreshSubmission,
                     mutedCourseIds = mutedCourseIds,
                     notificationsActive = notificationsActive,
+                    showGradeValues = showGradeValues,
                     onMuteCourse = onMuteCourse,
                 )
             }
