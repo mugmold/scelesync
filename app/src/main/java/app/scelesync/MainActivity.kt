@@ -9,7 +9,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.core.os.BundleCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.scelesync.calendar.enqueueCalendarSync
 import app.scelesync.ui.NotificationSettings
 import app.scelesync.ui.ProvideDeviceTimeZone
 import app.scelesync.ui.SceleScreen
@@ -47,12 +49,18 @@ class MainActivity : ComponentActivity() {
             val settings by services.updates.settings.collectAsStateWithLifecycle()
             val history by services.updates.history.collectAsStateWithLifecycle()
             val signedIn = state as? SceleUiState.SignedIn
+            signedIn?.accountId?.let { account ->
+                LifecycleResumeEffect(account) {
+                    enqueueCalendarSync(services, account)
+                    onPauseOrDispose {}
+                }
+            }
             val destination = pendingUpdate?.let {
                 UpdateDestination.from(it, settings.generation) ?: it.widgetDestination(signedIn?.accountId)
             }
             SceleTheme {
                 ProvideDeviceTimeZone {
-                    NotificationSettings(services.updates, signedIn, { model.refresh(true) }) { openSettings ->
+                    NotificationSettings(services.updates, signedIn, services.deadlineCalendar, { model.refresh(true) }) { openSettings ->
                         SceleScreen(
                             state = state,
                             onSignIn = model::signIn,

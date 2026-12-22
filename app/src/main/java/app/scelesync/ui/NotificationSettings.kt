@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.scelesync.R
 import app.scelesync.SceleUiState
+import app.scelesync.calendar.DeadlineCalendar
 import app.scelesync.updates.BackgroundUpdates
 import app.scelesync.updates.DiscussionReminderWindows
 import app.scelesync.updates.ReminderWindow
@@ -52,6 +53,7 @@ import app.scelesync.updates.ReminderWindow
 internal fun NotificationSettings(
     updates: BackgroundUpdates,
     signedIn: SceleUiState.SignedIn?,
+    calendar: DeadlineCalendar,
     onSync: () -> Unit,
     content: @Composable (onOpenSettings: () -> Unit) -> Unit,
 ) {
@@ -109,6 +111,9 @@ internal fun NotificationSettings(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     SyncStatusCard(signedIn, settings, onSync)
+                    signedIn.accountId?.let { account ->
+                        CalendarSyncSettings(calendar, account, hasDeadlinesSnapshot = signedIn.syncedAt != null)
+                    }
                     SettingSwitch(
                         title = R.string.enable_update_notifications,
                         hint = R.string.enable_update_notifications_hint,

@@ -3,6 +3,8 @@ package app.scelesync
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import app.scelesync.calendar.DeadlineCalendar
+import app.scelesync.calendar.enqueueCalendarSync
 import app.scelesync.data.CourseContentRepository
 import app.scelesync.data.CourseReaderCache
 import app.scelesync.data.DashboardCache
@@ -29,7 +31,13 @@ class SceleApplication : Application() {
         )
     }
     internal val sessions by lazy { SessionStore(noBackupFilesDir) { refreshDeadlineWidgets(this) } }
-    internal val dashboardCache by lazy { DashboardCache(noBackupFilesDir) { refreshDeadlineWidgets(this) } }
+    internal val deadlineCalendar by lazy { DeadlineCalendar(this) }
+    internal val dashboardCache by lazy {
+        DashboardCache(noBackupFilesDir) { account ->
+            refreshDeadlineWidgets(this)
+            enqueueCalendarSync(this, account)
+        }
+    }
     internal val dashboard by lazy { DashboardRepository(client, dashboardCache) }
     internal val readerCache by lazy { CourseReaderCache(noBackupFilesDir) }
     internal val courseContent by lazy { CourseContentRepository(client, readerCache, PreviewImageCache(noBackupFilesDir)) }

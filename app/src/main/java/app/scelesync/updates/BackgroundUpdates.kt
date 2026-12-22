@@ -329,7 +329,9 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             val deadlines = courseDeadlines(courses, snapshot.assignments, snapshot.calendarSchedules, snapshot.courseOutlines)
                 .filter { it.scope in verifiedForUpdates }
             val (updated, found) = baseline.checkDeadlines(
-                deadlines, verifiedForUpdates, verifiedAt = snapshot.syncedAt.takeIf { workFresh } ?: Instant.now(),
+                deadlines.map { it.withSubmissionExtension(snapshot.submissions[it.submissionTarget]) },
+                verifiedForUpdates,
+                verifiedAt = snapshot.syncedAt.takeIf { workFresh } ?: Instant.now(),
             )
             baseline = updated
             changes += found
