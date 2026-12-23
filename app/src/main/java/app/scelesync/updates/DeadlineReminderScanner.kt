@@ -7,6 +7,7 @@ import app.scelesync.data.SceleFailure
 import app.scelesync.data.SubmissionCheck
 import app.scelesync.data.SubmissionStatus
 import app.scelesync.data.SubmissionTarget
+import app.scelesync.data.isFresh
 import app.scelesync.data.retainVerifiedSubmission
 import app.scelesync.data.stopsFurtherSync
 import app.scelesync.data.submissionTarget
@@ -37,6 +38,7 @@ internal class DeadlineReminderScanner(
         accountId: Long,
         batch: ReminderBatch,
         activeWindows: (String) -> Set<ReminderWindow>?,
+        hideSubmitted: () -> Boolean = { true },
         deliver: suspend (SceleUpdate.DeadlineReminder) -> Unit,
     ): ReminderScan {
         val statuses = batch.cached.toMutableMap()
@@ -58,11 +60,19 @@ internal class DeadlineReminderScanner(
                 if (delivery != null) deliver(deadline.reminderUpdate(delivery, confirmedPending = false))
                 continue
             }
-            val lookForSubmission = (lastDelivery?.dueAt == deadline.dueAt || old?.status == SubmissionStatus.SUBMITTED) &&
+            val verifyChange = deadline.key in batch.changedKeys && hideSubmitted()
+            val lookForSubmission = verifyChange || (lastDelivery?.dueAt == deadline.dueAt || old?.status == SubmissionStatus.SUBMITTED) &&
                 deadline.dueAt > now &&
                 deadline.dueAt <= now.plus(Duration.ofHours(24))
             if (delivery == null && !lookForSubmission) continue
-            if (old?.isFreshForReminder(now, delivery) == true) continue
+            val fresh = if (verifyChange) old?.verified == true && old.checkedAt.isFresh(now)
+                else old?.isFreshForReminder(now, delivery) == true
+            if (fresh) {
+                if (!hideSubmitted() && old?.status == SubmissionStatus.SUBMITTED && delivery != null) {
+                    deliver(deadline.reminderUpdate(delivery, confirmedPending = false, submitted = true))
+                }
+                continue
+            }
             val cachedCourse = questionnaires[target.courseId].takeIf { target.module == "questionnaire" }
             if (cachedCourse == null && requests >= SUBMISSION_CHECK_LIMIT) {
                 moreDue = moreDue || delivery != null
@@ -90,11 +100,13 @@ internal class DeadlineReminderScanner(
             val status = response.retainVerifiedSubmission(old)
             statuses[target] = status
             val confirmed = original.withSubmissionExtension(status)
-            if (status.status == SubmissionStatus.SUBMITTED || confirmed.dueAt != deadline.dueAt) dismissReminder(deadline.key)
+            val submitted = status.status == SubmissionStatus.SUBMITTED
+            if ((submitted && hideSubmitted()) || confirmed.dueAt != deadline.dueAt) dismissReminder(deadline.key)
             val neutral = target.module == "questionnaire" && status.status == SubmissionStatus.UNKNOWN
-            if ((!status.canRemind && !neutral) || deadline.key in batch.changedKeys) continue
+            if ((!status.canRemind && !neutral && !(submitted && !hideSubmitted())) || deadline.key in batch.changedKeys) continue
+            if (submitted && hideSubmitted()) continue
             val pending = confirmed.reminderDelivery(clock(), windows, lastDelivery) ?: continue
-            deliver(confirmed.reminderUpdate(pending, confirmedPending = status.canRemind))
+            deliver(confirmed.reminderUpdate(pending, confirmedPending = status.canRemind && !submitted, submitted = submitted))
         }
         return ReminderScan(statuses, retry = false, moreDue = moreDue)
     }
@@ -107,6 +119,6 @@ internal class DeadlineReminderScanner(
 internal val Deadline.supportsReminder
     get() = module == "forum" || module == "questionnaire" || submissionTarget != null
 
-private fun Deadline.reminderUpdate(delivery: ReminderDelivery, confirmedPending: Boolean) = SceleUpdate.DeadlineReminder(
-    delivery, title.notificationText(), course.title.notificationText(), module, confirmedPending, course.id,
+private fun Deadline.reminderUpdate(delivery: ReminderDelivery, confirmedPending: Boolean, submitted: Boolean = false) = SceleUpdate.DeadlineReminder(
+    delivery, title.notificationText(), course.title.notificationText(), module, confirmedPending, course.id, submitted,
 )

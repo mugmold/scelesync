@@ -59,6 +59,7 @@ import app.scelesync.data.Announcement
 import app.scelesync.data.Deadline
 import app.scelesync.data.PreviewImageLoader
 import app.scelesync.data.moodleBrowserUrl
+import app.scelesync.data.SubmissionStatus
 import app.scelesync.data.submissionTarget
 import java.time.Instant
 import java.time.LocalTime
@@ -135,6 +136,10 @@ internal fun HomeOverview(
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(localDeadline(next.dueAt), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     DueDateChangeLabel(state.dueDateChanges[next.key], next.dueAt, currentTime)
+                    ActivityStatuses(
+                        state.submissions[next.submissionTarget]?.takeIf { it.status == SubmissionStatus.SUBMITTED },
+                        passed = false,
+                    )
                 }
             } else if (state.syncedAt != null && !state.partial && state.error == null) {
                 FeaturePanel(Modifier.fillMaxWidth()) {

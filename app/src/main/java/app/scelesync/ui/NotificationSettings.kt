@@ -44,6 +44,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.scelesync.R
@@ -53,6 +56,9 @@ import app.scelesync.updates.BackgroundUpdates
 import app.scelesync.updates.DiscussionReminderWindows
 import app.scelesync.updates.QuietHours
 import app.scelesync.updates.ReminderWindow
+import app.scelesync.updates.NotificationProblem
+import app.scelesync.updates.UpdateSettings
+import app.scelesync.updates.notificationProblem
 import java.time.LocalTime
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -117,7 +123,13 @@ internal fun NotificationSettings(
                     Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    SyncStatusCard(signedIn, settings, onSync)
+                    SyncStatusCard(signedIn, onSync)
+                    SettingSwitch(
+                        title = R.string.hide_submitted_deadlines,
+                        hint = R.string.hide_submitted_deadlines_hint,
+                        checked = settings.hideSubmittedDeadlines,
+                        onCheckedChange = { hide -> updates.setHideSubmittedDeadlines(hide, signedIn.accountId) },
+                    )
                     signedIn.accountId?.let { account ->
                         CalendarSyncSettings(calendar, account, hasDeadlinesSnapshot = signedIn.syncedAt != null)
                     }
@@ -132,15 +144,17 @@ internal fun NotificationSettings(
                             }
                         },
                     )
-                    if (settings.enabled && !settings.systemAllowed) {
-                        Text(stringResource(R.string.notifications_blocked), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = {
+                    NotificationProblemNotice(
+                        settings = settings,
+                        syncing = signedIn.isSyncing,
+                        onSync = onSync,
+                        onOpenAndroidSettings = {
                             context.startActivity(
                                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
                             )
-                        }) { Text(stringResource(R.string.open_android_notification_settings)) }
-                    }
+                        },
+                    )
                     SettingSwitch(
                         title = R.string.show_grade_values,
                         hint = R.string.show_grade_values_hint,
@@ -169,6 +183,32 @@ internal fun NotificationSettings(
                     Text(stringResource(R.string.done))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NotificationProblemNotice(
+    settings: UpdateSettings,
+    syncing: Boolean,
+    onSync: () -> Unit,
+    onOpenAndroidSettings: () -> Unit,
+) {
+    val problem = notificationProblem(settings.enabled, settings.systemAllowed, settings.backgroundCheckFailed) ?: return
+    val blocked = problem == NotificationProblem.AndroidBlocked
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            stringResource(if (blocked) R.string.notifications_blocked else R.string.notification_check_failed),
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(
+            onClick = if (blocked) onOpenAndroidSettings else onSync,
+            enabled = blocked || !syncing,
+        ) {
+            Text(stringResource(if (blocked) R.string.open_android_notification_settings else R.string.notification_refresh_courses))
         }
     }
 }

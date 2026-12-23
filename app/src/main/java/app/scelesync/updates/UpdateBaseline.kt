@@ -58,6 +58,7 @@ internal sealed interface SceleUpdate {
         val module: String,
         val confirmedPending: Boolean,
         override val courseId: Long,
+        val submitted: Boolean = false,
     ) : SceleUpdate
 }
 

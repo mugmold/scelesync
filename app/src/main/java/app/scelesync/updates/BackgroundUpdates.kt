@@ -31,7 +31,6 @@ import app.scelesync.data.withCourses
 import app.scelesync.data.withDueDateChangesFrom
 import app.scelesync.data.withDeadlines
 import app.scelesync.data.withSubmissionExtension
-import app.scelesync.data.withoutSubmitted
 import app.scelesync.widget.refreshDeadlineWidgets
 import java.time.Duration
 import java.time.Instant
@@ -39,6 +38,10 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.UUID
+import app.scelesync.calendar.enqueueCalendarSync
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +59,8 @@ internal data class UpdateSettings(
     val discussionWindows: Set<ReminderWindow>,
     val mutedCourseIds: Set<Long>,
     val quietHours: QuietHours,
+    val backgroundCheckFailed: Boolean = false,
+    val hideSubmittedDeadlines: Boolean = true,
 ) {
     val enabled get() = generation != null
     val notificationsActive get() = enabled && systemAllowed
@@ -70,6 +75,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
     private val reminderScanner = DeadlineReminderScanner(app.client, notifications::clearReminder)
     val history = inbox.history
     private val scheduler = UpdateWorkScheduler(app)
+    private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableSettings = MutableStateFlow(
         UpdateSettings(
             generation = preferences.getString(GENERATION, null),
@@ -89,6 +95,8 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
                 allowUrgentReminders = preferences.getBoolean(QUIET_URGENT, false),
             ),
             mutedCourseIds = preferences.getStringSet(MUTED_COURSES, null).orEmpty().mapNotNullTo(HashSet(), String::toLongOrNull),
+            backgroundCheckFailed = preferences.getInt(BACKGROUND_FAILURES, 0) >= BackgroundFailureThreshold,
+            hideSubmittedDeadlines = preferences.getBoolean(HIDE_SUBMITTED_DEADLINES, true),
         )
     )
     val settings = mutableSettings.asStateFlow()
@@ -143,11 +151,36 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         preferences.edit {
             putString(GENERATION, generation)
             remove(EXPIRED_GENERATION)
+            remove(LAST_BACKGROUND_CHECK)
+            remove(BACKGROUND_FAILURES)
         }
-        mutableSettings.value = settings.value.copy(generation = generation, systemAllowed = notifications.allowed())
+        mutableSettings.value = settings.value.copy(
+            generation = generation, systemAllowed = notifications.allowed(), backgroundCheckFailed = false,
+        )
         if (enable) schedule() else {
             scheduler.cancelAll()
             notifications.clear()
+        }
+    }
+
+    fun setHideSubmittedDeadlines(hide: Boolean, accountId: Long?) {
+        if (hide == settings.value.hideSubmittedDeadlines) return
+        preferences.edit { putBoolean(HIDE_SUBMITTED_DEADLINES, hide) }
+        mutableSettings.value = settings.value.copy(hideSubmittedDeadlines = hide)
+        accountId?.let { enqueueCalendarSync(app, it) }
+        enqueueReminderCheck(Instant.now())
+        if (hide && accountId != null) {
+            settingsScope.launch {
+                try {
+                    val session = app.sessions.read()?.takeIf { it.accountId == accountId } ?: return@launch
+                    val snapshot = app.dashboardCache.read(session) ?: return@launch
+                    if (settings.value.hideSubmittedDeadlines && app.sessions.read() == session) {
+                        snapshot.submittedDeadlineKeys().forEach(notifications::clearDeadlineAlerts)
+                    }
+                } catch (_: LocalStorageException) {
+                    // the next background sync reconciles saved alerts
+                }
+            }
         }
     }
 
@@ -218,8 +251,8 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
     }
 
     fun reconcileSubmission(key: String, check: SubmissionCheck, dates: ReminderDates? = null) {
-        if (check.status == SubmissionStatus.SUBMITTED) {
-            notifications.clearReminder(key)
+        if (settings.value.hideSubmittedDeadlines && check.status == SubmissionStatus.SUBMITTED) {
+            notifications.clearDeadlineAlerts(key)
         } else if (dates != null) {
             notifications.reconcileReminders { mapOf(key to dates) }
         }
@@ -291,9 +324,8 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         val accountId = session.accountId ?: return true
         val snapshot = app.dashboardCache.read(session)
         val courses = snapshot?.courses?.takingCourses?.mapTo(HashSet(), Course::id)
-        val deadlines = snapshot?.let {
-            it.deadlinesWithExtensions().withoutSubmitted(it.submissions).associateBy(Deadline::key)
-        }
+        val deadlines = snapshot?.deadlinesWithExtensions()?.associateBy(Deadline::key)
+        val submittedKeys = snapshot?.submittedDeadlineKeys().orEmpty()
         var complete = true
         inbox.summarizeQuietUpdates(accountId, generation) { entries ->
             if (!canRun(generation)) return@summarizeQuietUpdates false
@@ -308,6 +340,8 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             val instant = now.toInstant()
             val unread = entries.filter { entry ->
                 (courses == null || entry.quietUpdate?.courseId in courses) &&
+                    (!current.hideSubmittedDeadlines || entry.category == InboxCategory.Grades ||
+                        entry.message.destination.deadlineKey !in submittedKeys) &&
                     entry.needsQuietSummary(instant, current.mutedCourseIds, current.reminders, deadlines, current::windowsFor)
             }
             complete = unread.isEmpty() || notifications.postQuietSummary(generation, unread.size, unread.last().id)
@@ -347,10 +381,14 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
                 }
                 true
             } else {
-                if (!remindersOnly) recordEarlySyncFailure(generation)
+                if (!remindersOnly) {
+                    recordBackgroundCheck(generation, successful = false)
+                    recordEarlySyncFailure(generation)
+                }
                 false
             }
         } catch (_: LocalStorageException) {
+            if (!remindersOnly) recordBackgroundCheck(generation, successful = false)
             false
         } catch (_: UpdatesPaused) {
             true
@@ -365,6 +403,17 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
 
     private fun requireEnabled(generation: String) {
         if (!canRun(generation)) throw UpdatesPaused()
+    }
+
+    private fun recordBackgroundCheck(generation: String, successful: Boolean) {
+        if (!canRun(generation)) return
+
+        val failures = backgroundFailureCount(preferences.getInt(BACKGROUND_FAILURES, 0), successful)
+        preferences.edit {
+            putInt(BACKGROUND_FAILURES, failures)
+            if (successful) putLong(LAST_BACKGROUND_CHECK, Instant.now().toEpochMilli())
+        }
+        mutableSettings.value = settings.value.copy(backgroundCheckFailed = failures >= BackgroundFailureThreshold)
     }
 
     private suspend fun recordEarlySyncFailure(generation: String) {
@@ -456,7 +505,8 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             )
             baseline = updated
             changes += found
-            if (settings.value.reminders && !blocked) {
+            val checkChangedSubmissions = settings.value.hideSubmittedDeadlines && found.isNotEmpty()
+            if (!blocked && (settings.value.reminders || checkChangedSubmissions)) {
                 val reminders = scanReminders(
                     token, generation, snapshot, deadlines,
                     changedKeys = found.mapTo(HashSet(), SceleUpdate.DeadlineChanged::key),
@@ -520,8 +570,12 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
                 baseline.removedDeadlineKeysFrom(previousBaseline), baseline.changedOpeningTimesFrom(previousBaseline),
                 changes.filterIsInstance<SceleUpdate.DeadlineChanged>().mapTo(HashSet(), SceleUpdate.DeadlineChanged::key),
             )
-            deliver(account.id, generation, changes.combineActivityUpdates())
+            val submittedKeys = if (settings.value.hideSubmittedDeadlines) snapshot.submittedDeadlineKeys() else emptySet()
+            submittedKeys.forEach(notifications::clearDeadlineAlerts)
+            val visibleChanges = changes.filterNot { it is SceleUpdate.DeadlineChanged && it.key in submittedKeys }
+            deliver(account.id, generation, visibleChanges.combineActivityUpdates())
             if (baseline != previousBaseline) baselineStore.write(generation, baseline)
+            recordBackgroundCheck(generation, successful = !retry)
         }
         return !retry
     }
@@ -543,6 +597,9 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
                 app.dashboardCache.write(saved)
                 mutableRun.value = run.value.copy(result = SavedUpdate(token, saved))
             }
+            if (settings.value.hideSubmittedDeadlines) {
+                snapshot.copy(submissions = result.statuses).submittedDeadlineKeys().forEach(notifications::clearDeadlineAlerts)
+            }
             scheduleNextReminder(deadlines, result)
         }
         return !result.retry
@@ -554,6 +611,7 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
             if (update.courseId in settings.value.mutedCourseIds) continue
             if (update is SceleUpdate.DeadlineReminder) {
                 val selected = settings.value.windowsFor(update.module)
+                if (update.submitted && settings.value.hideSubmittedDeadlines) continue
                 if (!settings.value.reminders || update.delivery.window !in selected || !update.delivery.isActive(Instant.now())) continue
             }
             val reminder = (update as? SceleUpdate.DeadlineReminder)?.delivery
@@ -593,12 +651,15 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
         changedKeys: Set<String> = emptySet(),
     ): ReminderScan {
         val previous = history.value.asReversed().mapNotNull(InboxEntry::reminder).associateBy(ReminderDelivery::deadlineKey)
-        val eligibleDeadlines = deadlines.filter { it.course.id !in settings.value.mutedCourseIds }
+        val eligibleDeadlines = deadlines.filter {
+            it.course.id !in settings.value.mutedCourseIds && (settings.value.reminders || it.key in changedKeys)
+        }
         val batch = ReminderBatch(eligibleDeadlines, snapshot.submissions, previous, changedKeys)
         return reminderScanner.scan(token, snapshot.account.id, batch, activeWindows = { module ->
             requireEnabled(generation)
-            settings.value.takeIf(UpdateSettings::reminders)?.windowsFor(module)
-        }) { update ->
+            val current = settings.value
+            if (current.reminders) current.windowsFor(module) else if (changedKeys.isNotEmpty() && current.hideSubmittedDeadlines) emptySet() else null
+        }, hideSubmitted = { settings.value.hideSubmittedDeadlines }) { update ->
             withContext(NonCancellable) { deliver(snapshot.account.id, generation, listOf(update)) }
         }
     }
@@ -608,7 +669,10 @@ internal class BackgroundUpdates(private val app: SceleApplication) {
     companion object {
         private const val GENERATION = "update_generation"
         private const val EXPIRED_GENERATION = "expired_generation"
+        private const val LAST_BACKGROUND_CHECK = "last_successful_background_check"
+        private const val BACKGROUND_FAILURES = "background_check_failures"
         private const val PROMPT_DISMISSED = "notification_prompt_dismissed"
+        private const val HIDE_SUBMITTED_DEADLINES = "hide_submitted_deadlines"
         private const val SHOW_GRADES = "show_grade_values"
         private const val DEADLINE_REMINDERS = "deadline_reminders"
         private const val REMINDER_WINDOWS = "reminder_windows"
@@ -630,3 +694,7 @@ private fun verifiedDeadlineScopes(assignments: Set<Long>, quizzes: Set<Long>, c
         quizzes.forEach { add(DeadlineScope(it, DeadlineSource.QUIZ)) }
         calendar.forEach { add(DeadlineScope(it, DeadlineSource.CALENDAR)) }
     }
+
+private fun DashboardSnapshot.submittedDeadlineKeys(): Set<String> =
+    deadlinesWithExtensions().filter { submissions[it.submissionTarget]?.status == SubmissionStatus.SUBMITTED }
+        .mapTo(HashSet(), Deadline::key)

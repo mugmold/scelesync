@@ -67,6 +67,7 @@ internal fun SceleScreen(
     mutedCourseIds: Set<Long>,
     notificationsActive: Boolean,
     showGradeValues: Boolean,
+    hideSubmittedDeadlines: Boolean,
     onMuteCourse: (Long, Boolean) -> Unit,
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -102,6 +103,7 @@ internal fun SceleScreen(
                     mutedCourseIds = mutedCourseIds,
                     notificationsActive = notificationsActive,
                     showGradeValues = showGradeValues,
+                    hideSubmittedDeadlines = hideSubmittedDeadlines,
                     onMuteCourse = onMuteCourse,
                 )
             }
@@ -111,18 +113,18 @@ internal fun SceleScreen(
 
 @Composable
 private fun RestoreScreen(error: Int?, onRetry: () -> Unit, onSignOut: () -> Unit) {
+    if (error == null) {
+        CenteredLoadingStatus(R.string.restoring, Modifier.fillMaxSize())
+        return
+    }
     Column(
         modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()
             .verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (error == null) {
-            LoadingStatus(R.string.restoring)
-        } else {
-            Text(stringResource(error), color = MaterialTheme.colorScheme.error)
-            Button(onClick = onRetry) { Text(stringResource(R.string.retry)) }
-            TextButton(onClick = onSignOut) { Text(stringResource(R.string.sign_out)) }
-        }
+        Text(stringResource(error), color = MaterialTheme.colorScheme.error)
+        Button(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+        TextButton(onClick = onSignOut) { Text(stringResource(R.string.sign_out)) }
     }
 }
 

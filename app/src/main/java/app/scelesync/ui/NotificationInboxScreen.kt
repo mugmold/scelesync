@@ -1,7 +1,6 @@
 package app.scelesync.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -49,7 +50,6 @@ internal fun NotificationInboxScreen(
     onBack: () -> Unit,
     onOpen: (UpdateDestination) -> Unit,
     canOpen: (UpdateDestination) -> Boolean,
-    onOpenSettings: () -> Unit,
     onReadInbox: (Set<String>) -> Unit,
 ) {
     val now = LocalDisplayNow.current
@@ -72,23 +72,24 @@ internal fun NotificationInboxScreen(
     }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(8.dp),
+            Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp, end = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
             }
-            Box(Modifier.weight(1f))
-            TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.notification_settings)) }
+            Text(
+                stringResource(R.string.notification_inbox),
+                Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleLarge,
+            )
         }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(20.dp),
+            contentPadding = PaddingValues(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item(key = "inbox-heading") {
-                ScreenHeading(stringResource(R.string.notification_inbox), Modifier.padding(bottom = 10.dp))
-            }
             item(key = "inbox-filters") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (option in listOf(null) + InboxCategory.entries) {

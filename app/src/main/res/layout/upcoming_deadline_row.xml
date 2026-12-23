@@ -3,34 +3,44 @@
     android:id="@+id/widget_deadline_row"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:layout_marginBottom="4dp"
     android:minHeight="52dp"
+    android:background="@drawable/widget_row_surface"
     android:gravity="center_vertical"
     android:baselineAligned="false"
-    android:orientation="horizontal">
+    android:orientation="horizontal"
+    android:paddingHorizontal="6dp"
+    android:paddingVertical="3dp">
     <LinearLayout
+        android:id="@+id/widget_deadline_tile"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:minWidth="54dp"
+        android:minWidth="42dp"
         android:orientation="vertical"
         android:gravity="center"
         android:paddingHorizontal="6dp"
-        android:paddingVertical="4dp"
+        android:paddingVertical="2dp"
         android:background="@drawable/widget_deadline_tile">
         <TextView
-            android:id="@+id/widget_deadline_date"
+            android:id="@+id/widget_deadline_month"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:maxLines="1"
             android:textColor="@color/launcher_mark"
-            android:textSize="12sp"
+            android:includeFontPadding="false"
+            android:importantForAccessibility="no"
+            android:textSize="11sp"
             android:textStyle="bold" />
         <TextView
-            android:id="@+id/widget_deadline_time"
+            android:id="@+id/widget_deadline_day"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:maxLines="1"
             android:textColor="@color/widget_text"
-            android:textSize="11sp" />
+            android:includeFontPadding="false"
+            android:importantForAccessibility="no"
+            android:textSize="19sp"
+            android:textStyle="bold" />
     </LinearLayout>
     <LinearLayout
         android:layout_width="0dp"

@@ -8,8 +8,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +30,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -76,5 +81,26 @@ internal fun LoadingStatus(@StringRes label: Int, modifier: Modifier = Modifier)
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
+    }
+}
+
+@Composable
+internal fun CenteredLoadingStatus(@StringRes label: Int, modifier: Modifier = Modifier) {
+    BoxWithConstraints(modifier.padding(16.dp), contentAlignment = Alignment.Center) {
+        val typography = MaterialTheme.typography
+        val textStyle = if (maxWidth < 600.dp) typography.bodyMedium else typography.bodyLarge
+        Column(
+            Modifier.widthIn(max = 320.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            LoadingRing(Modifier.size(24.dp))
+            Text(
+                text = stringResource(label),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = textStyle,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }

@@ -37,11 +37,10 @@ import app.scelesync.R
 import app.scelesync.SceleUiState
 import app.scelesync.data.SyncBreakdown
 import app.scelesync.data.SyncSectionStatus
-import app.scelesync.updates.UpdateSettings
 import java.time.Instant
 
 @Composable
-internal fun SyncStatusCard(state: SceleUiState.SignedIn, settings: UpdateSettings, onSync: () -> Unit) {
+internal fun SyncStatusCard(state: SceleUiState.SignedIn, onSync: () -> Unit) {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
     var connection by remember(manager) { mutableStateOf(manager.connectionStatus()) }
@@ -59,12 +58,6 @@ internal fun SyncStatusCard(state: SceleUiState.SignedIn, settings: UpdateSettin
         incomplete -> R.string.sync_status_incomplete
         connection == ConnectionStatus.Limited -> R.string.sync_status_limited
         else -> R.string.sync_status_connected
-    }
-    val background = when {
-        !settings.enabled -> R.string.sync_status_background_off
-        !settings.systemAllowed -> R.string.sync_status_android_blocked
-        !connected -> R.string.sync_status_background_waiting
-        else -> R.string.sync_status_background_on
     }
     val colors = MaterialTheme.colorScheme
     val indicator = when {
@@ -94,7 +87,6 @@ internal fun SyncStatusCard(state: SceleUiState.SignedIn, settings: UpdateSettin
             if (state.lastFullSyncFailed && !state.isSyncing) {
                 state.syncBreakdown?.let { SyncBreakdownRows(it) }
             }
-            Text(stringResource(background), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             Button(onClick = onSync, enabled = connected && !state.isSyncing, modifier = Modifier.fillMaxWidth()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (connected && state.isSyncing) {

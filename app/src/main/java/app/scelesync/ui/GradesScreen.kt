@@ -104,6 +104,10 @@ internal fun GradesScreen(
                 refreshAction?.invoke()
             }
         }
+        if (course != null && report == null && error == null && state.isSyncing) {
+            CenteredLoadingStatus(R.string.fetching_grades, Modifier.fillMaxWidth().weight(1f))
+            return@Column
+        }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             state = listState,

@@ -5,22 +5,45 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_deadlines_background"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="8dp">
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal">
-        <TextView
+        <ImageView
+            android:id="@+id/widget_icon"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:layout_marginEnd="6dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_widget_calendar" />
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="2"
-            android:text="@string/widget_upcoming_deadlines"
-            android:textColor="@color/widget_text"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
+            <TextView
+                android:id="@+id/widget_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:text="@string/widget_upcoming_deadlines"
+                android:textColor="@color/widget_text"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+            <TextView
+                android:id="@+id/widget_deadlines_synced"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textColor="@color/widget_secondary_text"
+                android:textSize="11sp"
+                android:visibility="gone" />
+        </LinearLayout>
         <TextView
             android:id="@+id/widget_open_deadlines"
             android:layout_width="wrap_content"
@@ -28,6 +51,7 @@
             android:layout_marginStart="6dp"
             android:gravity="center"
             android:minHeight="48dp"
+            android:paddingHorizontal="6dp"
             android:text="@string/widget_view_all"
             android:textColor="@color/launcher_mark"
             android:textSize="13sp"
@@ -39,6 +63,8 @@
         android:layout_height="wrap_content"
         android:maxLines="3"
         android:ellipsize="end"
+        android:background="@drawable/widget_row_surface"
+        android:padding="10dp"
         android:text="@string/widget_loading"
         android:textColor="@color/widget_secondary_text"
         android:textSize="13sp" />
@@ -47,14 +73,4 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical" />
-    <TextView
-        android:id="@+id/widget_deadlines_synced"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:maxLines="1"
-        android:ellipsize="end"
-        android:textColor="@color/widget_secondary_text"
-        android:textSize="11sp"
-        android:visibility="gone" />
 </LinearLayout>

@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +41,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -78,6 +80,8 @@ import app.scelesync.updates.UpdateDestination
 import app.scelesync.updates.withinInboxRetention
 import app.scelesync.widget.hasDeadlineWidget
 import app.scelesync.widget.widgetSubmissionCandidates
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import java.time.Instant
 import kotlinx.coroutines.delay
 
@@ -107,9 +111,18 @@ internal fun SignedInScreen(
     mutedCourseIds: Set<Long>,
     notificationsActive: Boolean,
     showGradeValues: Boolean,
+    hideSubmittedDeadlines: Boolean,
     onMuteCourse: (Long, Boolean) -> Unit,
 ) {
-    var tab by rememberSaveable { mutableStateOf(DashboardTab.HOME) }
+    val pager = rememberPagerState { DashboardTab.entries.size }
+    val tab = DashboardTab.entries[pager.currentPage]
+    val navigationScope = rememberCoroutineScope()
+    var tabAnimation by remember { mutableStateOf<Job?>(null) }
+
+    fun jumpToTab(destination: DashboardTab) {
+        tabAnimation?.cancel()
+        pager.requestScrollToPage(destination.ordinal)
+    }
     var courseId by rememberSaveable { mutableStateOf<Long?>(null) }
     var deadlineKey by rememberSaveable { mutableStateOf<String?>(null) }
     var gradeCourseId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -145,7 +158,7 @@ internal fun SignedInScreen(
     val openUpdate: (UpdateDestination) -> Unit = { destination ->
         destination.inboxEntryId?.let(onMarkInboxEntryRead)
         returnToInbox = showInbox
-        tab = if (destination.courseId != null) DashboardTab.GRADES else DashboardTab.DEADLINES
+        jumpToTab(if (destination.courseId != null) DashboardTab.GRADES else DashboardTab.DEADLINES)
         gradeCourseId = destination.courseId
         gradeItemId = destination.gradeItemId
         deadlineKey = destination.deadlineKey.takeIf { destination.courseId == null }
@@ -185,7 +198,7 @@ internal fun SignedInScreen(
     }
 
     fun openCourse(id: Long, activityId: Long? = null) {
-        tab = DashboardTab.COURSES
+        jumpToTab(DashboardTab.COURSES)
         courseId = id
         courseActivityId = activityId
         courseDiscussionId = null
@@ -215,7 +228,9 @@ internal fun SignedInScreen(
         courseDeadlines(state.courses, state.assignments, state.calendarSchedules, state.courseOutlines)
             .map { it.withSubmissionExtension(state.submissions[it.submissionTarget]) }
     }
-    val visibleDeadlines = remember(deadlines, state.submissions) { deadlines.withoutSubmitted(state.submissions) }
+    val visibleDeadlines = remember(deadlines, state.submissions, hideSubmittedDeadlines) {
+        if (hideSubmittedDeadlines) deadlines.withoutSubmitted(state.submissions) else deadlines
+    }
     val picked = deadlines.firstOrNull { it.key == deadlineKey && (course == null || it.course.id == course.id) }
     val gradeCourse = state.courses.firstOrNull { it.id == gradeCourseId && !it.isTeaching }
     val viewingGrades = tab == DashboardTab.GRADES
@@ -300,7 +315,7 @@ internal fun SignedInScreen(
     }
     ForegroundRefresh(
         listOf(tab, course?.id, gradeCourse?.id, courseMode, courseActivityId, picked?.key),
-        enabled = !showInbox && !showSearch && announcementId == null,
+        enabled = !pager.isScrollInProgress && !showInbox && !showSearch && announcementId == null,
     ) {
         when {
             viewingGrades -> {
@@ -346,7 +361,7 @@ internal fun SignedInScreen(
                 viewingAgendaCourse = false
                 courseId = null
                 courseActivityId = null
-                tab = DashboardTab.DEADLINES
+                jumpToTab(DashboardTab.DEADLINES)
             }
             announcementId != null -> announcementId = null
             activity != null -> courseActivityId = null
@@ -358,7 +373,7 @@ internal fun SignedInScreen(
                 gradeItemId = null
             }
             course != null -> courseId = null
-            else -> tab = DashboardTab.HOME
+            else -> jumpToTab(DashboardTab.HOME)
         }
     }
     val now = LocalDisplayNow.current
@@ -379,7 +394,7 @@ internal fun SignedInScreen(
     }
     ForegroundRefresh(
         listOf(tab, course?.id, screeningFilters),
-        enabled = (tab == DashboardTab.HOME || showingDeadlineList || browsingContents && course?.isTeaching == false) &&
+        enabled = !pager.isScrollInProgress && (tab == DashboardTab.HOME || showingDeadlineList || browsingContents && course?.isTeaching == false) &&
             (!browsingContents || !state.isSyncing) &&
             !showInbox && !showSearch && !showAnnouncements && announcementId == null && picked == null && activity == null && section == null,
     ) {
@@ -436,7 +451,7 @@ internal fun SignedInScreen(
                                 courseDiscussionSubject = destination.subject
                             }
                             is SearchDestination.Announcement -> {
-                                tab = DashboardTab.HOME
+                                jumpToTab(DashboardTab.HOME)
                                 deadlineKey = null
                                 courseActivityId = null
                                 courseSectionId = null
@@ -469,7 +484,6 @@ internal fun SignedInScreen(
                             onBack = onBack,
                             onOpen = openUpdate,
                             canOpen = availability::canOpen,
-                            onOpenSettings = onOpenSettings,
                             onReadInbox = onReadInbox,
                         )
                     }
@@ -486,7 +500,10 @@ internal fun SignedInScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
                 }
                 if (state.isSyncing && state.syncedAt == null) {
-                    LoadingStatus(if (viewingGrades) R.string.fetching_grades else R.string.checking_activity_details)
+                    CenteredLoadingStatus(
+                        if (viewingGrades) R.string.fetching_grades else R.string.checking_activity_details,
+                        Modifier.fillMaxWidth().weight(1f),
+                    )
                 } else {
                     LoadNotice(stringResource(R.string.update_target_unavailable), { onRefresh(true) }, !state.isSyncing)
                 }
@@ -541,8 +558,10 @@ internal fun SignedInScreen(
         }
 
         val selectTab: (DashboardTab) -> Unit = { option ->
-            if (tab != option || showAnnouncements) {
-                tab = option
+            if (tab != option || showAnnouncements || pager.isScrollInProgress) {
+                courseId = null
+                gradeCourseId = null
+                gradeItemId = null
                 returnToInbox = false
                 showAnnouncements = false
                 announcementId = null
@@ -551,6 +570,14 @@ internal fun SignedInScreen(
                 deadlineKey = null
                 courseActivityId = null
                 courseSectionId = null
+            }
+            tabAnimation?.cancel()
+            if (pager.isScrollInProgress || pager.currentPage == option.ordinal) {
+                pager.requestScrollToPage(option.ordinal)
+            } else {
+                tabAnimation = navigationScope.launch {
+                    pager.animateScrollToPage(option.ordinal, animationSpec = tween(180))
+                }
             }
         }
         val courseHeader: (LazyListScope.() -> Unit)? = course?.let { openCourse ->
@@ -609,10 +636,9 @@ internal fun SignedInScreen(
                 )
             }
             DashboardPager(
-                tab = tab,
+                pager = pager,
                 swipeEnabled = course == null && (!viewingGrades || gradeCourse == null) &&
                     picked == null && !browsingAnnouncements,
-                onSelect = selectTab,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) { shownTab ->
                 val shownCourse = course.takeIf { shownTab == DashboardTab.COURSES }
@@ -653,11 +679,11 @@ internal fun SignedInScreen(
                                 onViewDeadlines = {
                                     deadlinesFilters = AssignmentFilters()
                                     showAgenda = false
-                                    tab = DashboardTab.DEADLINES
+                                    jumpToTab(DashboardTab.DEADLINES)
                                 },
                                 onViewAnnouncements = { showAnnouncements = true },
                                 onOpenSearch = { showSearch = true },
-                                onOpenAgenda = { showAgenda = true; tab = DashboardTab.DEADLINES },
+                                onOpenAgenda = { showAgenda = true; jumpToTab(DashboardTab.DEADLINES) },
                                 modifier = contentWidth,
                             )
                         }
@@ -738,7 +764,8 @@ internal fun SignedInScreen(
                                             viewingAgendaCourse = true
                                             agendaActivityId = moduleId
                                         },
-                                        active = tab == DashboardTab.DEADLINES,
+                                        active = !pager.isScrollInProgress && tab == DashboardTab.DEADLINES,
+                                        hideSubmitted = hideSubmittedDeadlines,
                                     )
                                 }
                             }
@@ -747,7 +774,7 @@ internal fun SignedInScreen(
                             val browsing: @Composable () -> Unit = {
                                 val zone = LocalTimeZone.current
                                 val shown = remember(deadlines, visibleDeadlines, shownCourse, filters, now, zone) {
-                                    val source = if (shownCourse == null) visibleDeadlines else deadlines.filter { it.course.id == shownCourse.id }
+                                    val source = if (shownCourse == null) visibleDeadlines else visibleDeadlines.filter { it.course.id == shownCourse.id }
                                     source.filterAndSort(filters, now, zone)
                                 }
                                 val listStatus = if (shownCourse == null) state else state.copy(
@@ -804,7 +831,7 @@ internal fun SignedInScreen(
                     }
                 }
             }
-            DashboardDock(tab, selectTab)
+            DashboardDock(DashboardTab.entries[pager.targetPage], selectTab)
         }
     }
 }

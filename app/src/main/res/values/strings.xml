@@ -65,9 +65,9 @@
     <string name="agenda_refresh_failed_cached">Couldn’t refresh the calendar. Showing saved activity dates.</string>
     <string name="agenda_refresh_failed">Couldn’t load the calendar. Check your connection and try again.</string>
     <string name="agenda_has_activities">Has activities</string>
+    <string name="notification_settings">Notification settings</string>
     <string name="agenda_browsing_limit">You can only browse up to a year back or ahead.</string>
     <string name="agenda_today_label">Today, %1$s</string>
-    <string name="notification_settings">Notification settings</string>
     <string name="course_notifications">Course notifications</string>
     <string name="course_notifications_hint">Deadline changes, reminders, and grade updates.</string>
     <string name="search_all_courses">Search all courses</string>
@@ -121,7 +121,7 @@
     <string name="cancel">Cancel</string>
     <string name="calendar_heading">Calendar</string>
     <string name="calendar_keep_in_sync">Keep in sync</string>
-    <string name="calendar_sync_hint">Keep upcoming deadlines in your calendar. Submitted work is removed.</string>
+    <string name="calendar_sync_hint">Keep upcoming deadlines in your calendar. Follows your submitted deadline preference.</string>
     <string name="calendar_permission_needed">Allow calendar access to manage SCELE events.</string>
     <string name="calendar_cleanup_needs_permission">Sync is off. Allow calendar access to remove the remaining upcoming events.</string>
     <string name="calendar_cleanup_pending">Sync is off. Upcoming SCELE events still need to be removed.</string>
@@ -208,6 +208,9 @@
     <string name="update_notifications">SCELE updates</string>
     <string name="enable_update_notifications">Allow SceleSync notifications</string>
     <string name="enable_update_notifications_hint">Turn off to stop all SceleSync notifications and background checks.</string>
+    <string name="hide_submitted_deadlines">Hide submitted deadlines</string>
+    <string name="notification_submitted_deadline_notice">%1$s in %2$s is already submitted. Due %3$s.</string>
+    <string name="hide_submitted_deadlines_hint">Hide submitted work from deadline lists, your synced calendar, and deadline alerts and reminders.</string>
     <string name="show_grade_values">Show grade scores in notifications</string>
     <string name="show_grade_values_hint">Include scores in Android alerts and Inbox updates.</string>
     <string name="inbox_grade_score">Grade %1$s</string>
@@ -219,7 +222,9 @@
     <string name="inbox_open_deadline">Open deadline</string>
     <string name="inbox_open_grades">Open grades</string>
     <string name="update_target_unavailable">This item isn’t available in your current course data.</string>
-    <string name="notifications_blocked">Android is blocking SceleSync notifications.</string>
+    <string name="notifications_blocked">Allow SceleSync notifications in Android settings to receive alerts.</string>
+    <string name="notification_check_failed">Alerts may be delayed. Check your connection or refresh your courses to see the latest updates.</string>
+    <string name="notification_refresh_courses">Refresh courses</string>
     <string name="open_android_notification_settings">Open Android notification settings</string>
     <string name="notification_prompt_title">Stay up to date</string>
     <string name="notification_prompt_message">Enable notifications to see deadline and grade updates when SceleSync is closed.</string>
@@ -262,10 +267,6 @@
     <string name="sync_status_refresh_all">Refresh all</string>
     <string name="sync_status_last_synced">Last synced</string>
     <string name="sync_status_not_synced_yet">Not synced yet</string>
-    <string name="sync_status_background_off">Background checks are off. Turn on SceleSync notifications to enable them.</string>
-    <string name="sync_status_android_blocked">Background checks are paused because Android is blocking notifications.</string>
-    <string name="sync_status_background_waiting">Background checks are waiting for a connection.</string>
-    <string name="sync_status_background_on">Background checks are on.</string>
     <string name="widget_upcoming_deadlines">Upcoming deadlines</string>
     <string name="widget_view_all">View all</string>
     <string name="widget_loading">Loading saved deadlines…</string>
@@ -274,7 +275,9 @@
     <string name="widget_no_upcoming_deadlines">No upcoming deadlines to show.</string>
     <string name="widget_action_sign_in">Sign in</string>
     <string name="widget_last_synced">Last synced %1$s</string>
+    <string name="widget_synced_compact">Synced %1$s</string>
     <string name="widget_time">%1$s, %2$s</string>
+    <string name="widget_deadline_subtitle">%1$s · %2$s</string>
     <string name="widget_forum_course">Forum · %1$s</string>
     <string name="submission_submitted">Submitted</string>
     <string name="submission_pending">Not submitted</string>

@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
                             mutedCourseIds = settings.mutedCourseIds,
                             notificationsActive = settings.notificationsActive,
                             showGradeValues = settings.showGradeValues,
+                            hideSubmittedDeadlines = settings.hideSubmittedDeadlines,
                             onMuteCourse = services.updates::setCourseMuted,
                         )
                     }

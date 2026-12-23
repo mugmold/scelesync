@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
@@ -31,10 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +43,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.scelesync.R
-import kotlinx.coroutines.flow.drop
 
 internal enum class DashboardTab(val label: Int, val icon: ImageVector) {
     HOME(R.string.home, Icons.Default.Home),
@@ -102,31 +98,16 @@ internal fun DashboardDock(current: DashboardTab, onSelect: (DashboardTab) -> Un
 
 @Composable
 internal fun DashboardPager(
-    tab: DashboardTab,
+    pager: PagerState,
     swipeEnabled: Boolean,
-    onSelect: (DashboardTab) -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable (DashboardTab) -> Unit,
 ) {
-    val pager = rememberPagerState(initialPage = tab.ordinal) { DashboardTab.entries.size }
-    val select by rememberUpdatedState(onSelect)
-
-    LaunchedEffect(tab) {
-        if (pager.settledPage != tab.ordinal || pager.isScrollInProgress) {
-            pager.animateScrollToPage(tab.ordinal)
-        }
-    }
-    LaunchedEffect(pager) {
-        snapshotFlow { pager.settledPage }.drop(1).collect { page ->
-            select(DashboardTab.entries[page])
-        }
-    }
-
     HorizontalPager(
         state = pager,
         modifier = modifier.clipToBounds(),
         userScrollEnabled = swipeEnabled,
-        beyondViewportPageCount = 1,
+        beyondViewportPageCount = DashboardTab.entries.lastIndex,
         key = { DashboardTab.entries[it] },
     ) { page ->
         Column(Modifier.fillMaxWidth().fillMaxHeight()) { content(DashboardTab.entries[page]) }

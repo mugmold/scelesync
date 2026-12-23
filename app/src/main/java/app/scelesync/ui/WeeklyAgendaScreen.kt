@@ -112,6 +112,7 @@ internal fun WeeklyAgendaScreen(
     onOpenDeadline: (String) -> Unit,
     onOpenCourse: (Long, Long?) -> Unit,
     active: Boolean = true,
+    hideSubmitted: Boolean = true,
 ) {
     val today = now.atZone(zone).toLocalDate()
     val weeks = remember(today) { AgendaWeekRange(today) }
@@ -146,8 +147,8 @@ internal fun WeeklyAgendaScreen(
         }
     }
     val courses = remember(state.courses) { state.courses.filterNot { it.isTeaching }.associateBy { it.id } }
-    val byDay = remember(deadlines, state.assignments, state.calendarSchedules, state.courseOutlines, state.submissions, courses, zone) {
-        agendaEvents(state.courses, deadlines, state.assignments, state.calendarSchedules, state.courseOutlines, state.submissions)
+    val byDay = remember(deadlines, state.assignments, state.calendarSchedules, state.courseOutlines, state.submissions, courses, zone, hideSubmitted) {
+        agendaEvents(state.courses, deadlines, state.assignments, state.calendarSchedules, state.courseOutlines, state.submissions, hideSubmitted)
             .groupBy { it.at.atZone(zone).toLocalDate() }
     }
     val dayItems = byDay[selected].orEmpty()
@@ -262,6 +263,8 @@ internal fun WeeklyAgendaScreen(
                         val schedule = stringResource(if (entry.opens) R.string.schedule_opens else R.string.due)
                         Text("$schedule · ${courses[entry.courseId]?.title.orEmpty().sceleText()}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (entry.submitted) Text(stringResource(R.string.submission_submitted),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         if (!entry.opens) DueDateChangeLabel(state.dueDateChanges[entry.deadlineKey], entry.at, now)
                     }
                 }

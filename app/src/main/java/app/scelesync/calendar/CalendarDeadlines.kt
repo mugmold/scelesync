@@ -9,12 +9,12 @@ import java.time.Instant
 
 internal data class CalendarDeadlines(val upcoming: Map<String, Deadline>, val remove: Set<String>)
 
-internal fun DashboardSnapshot.calendarDeadlines(now: Instant): CalendarDeadlines {
+internal fun DashboardSnapshot.calendarDeadlines(now: Instant, hideSubmitted: Boolean = true): CalendarDeadlines {
     val deadlines = deadlinesWithExtensions()
     val upcoming = mutableMapOf<String, Deadline>()
     val remove = mutableSetOf<String>()
     for (deadline in deadlines) {
-        if (deadline.dueAt <= now || submissions[deadline.submissionTarget]?.status == SubmissionStatus.SUBMITTED) {
+        if (deadline.dueAt <= now || hideSubmitted && submissions[deadline.submissionTarget]?.status == SubmissionStatus.SUBMITTED) {
             remove += deadline.key
         } else {
             upcoming[deadline.key] = deadline

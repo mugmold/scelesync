@@ -298,7 +298,7 @@ internal fun ActivityDetailLoading(title: String, onBack: () -> Unit, notice: (@
         }
         Text(title.sceleText(), style = MaterialTheme.typography.headlineMedium)
         notice?.invoke()
-        LoadingStatus(R.string.checking_activity_details)
+        CenteredLoadingStatus(R.string.checking_activity_details, Modifier.fillMaxWidth().weight(1f))
     }
 }
 

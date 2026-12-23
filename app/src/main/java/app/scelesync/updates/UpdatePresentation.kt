@@ -42,7 +42,11 @@ internal fun SceleUpdate.presentation(context: Context, showGradeValues: Boolean
         }
         is SceleUpdate.DeadlineReminder -> {
             val heading = context.getString(R.string.deadline_reminder)
-            val template = if (confirmedPending) R.string.notification_deadline_reminder else R.string.notification_deadline_notice
+            val template = when {
+                submitted -> R.string.notification_submitted_deadline_notice
+                confirmedPending -> R.string.notification_deadline_reminder
+                else -> R.string.notification_deadline_notice
+            }
             val message = context.getString(template, activity, course(courseTitle), date(delivery.dueAt))
             UpdatePresentation(
                 "$REMINDER_TAG${delivery.deadlineKey}",

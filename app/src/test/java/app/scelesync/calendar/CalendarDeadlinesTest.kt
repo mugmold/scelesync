@@ -37,6 +37,10 @@ class CalendarDeadlinesTest {
         assertEquals(setOf("activity-102", "activity-103", "calendar-104-4"), plan.upcoming.keys)
         assertEquals(now.plusSeconds(300), plan.upcoming.getValue("activity-102").dueAt)
         assertEquals(setOf("activity-101"), plan.remove)
+        val includingSubmitted = snapshot.calendarDeadlines(now, hideSubmitted = false)
+        assertEquals(plan.upcoming.keys + "activity-101", includingSubmitted.upcoming.keys)
+        assertTrue(includingSubmitted.remove.isEmpty())
+        assertEquals(submitted.dueAt, includingSubmitted.upcoming.getValue("activity-101").dueAt)
     }
 
     @Test

@@ -170,6 +170,11 @@ internal class UpdateNotifications(private val context: Context) {
         }
     }
 
+    fun clearDeadlineAlerts(key: String) {
+        manager.cancel("$DEADLINE_TAG$key", NOTIFICATION_ID)
+        clearReminder(key)
+    }
+
     fun clearReminder(key: String) = manager.cancel("$REMINDER_TAG$key", NOTIFICATION_ID)
 
     fun clearReminders() {

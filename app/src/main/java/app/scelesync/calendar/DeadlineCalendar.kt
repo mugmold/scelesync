@@ -97,7 +97,7 @@ internal class DeadlineCalendar(private val app: SceleApplication) {
         val session = app.sessions.read()?.takeIf { it.accountId == account } ?: return
         val snapshot = app.dashboardCache.read(session) ?: return
         if (snapshot.syncedAt == null) return
-        val deadlines = snapshot.calendarDeadlines(checkedAt)
+        val deadlines = snapshot.calendarDeadlines(checkedAt, app.updates.settings.value.hideSubmittedDeadlines)
         val existingByKey = existing.groupBy(OwnedEvent::key)
         for ((key, deadline) in deadlines.upcoming) {
             val matches = existingByKey[key].orEmpty()

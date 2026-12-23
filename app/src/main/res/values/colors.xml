@@ -6,4 +6,8 @@
     <color name="widget_text">#F4F1E9</color>
     <color name="widget_secondary_text">#BCB9B1</color>
     <color name="widget_accent_surface">#41351F</color>
+    <color name="widget_surface_warm">#38332D</color>
+    <color name="widget_row_surface">#242429</color>
+    <color name="widget_row_featured">#34302B</color>
+    <color name="widget_featured_ink">#2C2011</color>
 </resources>

@@ -50,6 +50,19 @@ class DeadlineReminderScannerTest {
         assertEquals(setOf(deadline.key), dismissed)
         assertEquals(SubmissionStatus.SUBMITTED, first.statuses[assignment.submissionTarget]?.status)
 
+        val changed = scanner.scan(
+            "test-token", 42, batch.copy(changedKeys = setOf(deadline.key)),
+            activeWindows = { emptySet() },
+        ) { error("A deadline change must not send a separate reminder") }
+        assertEquals(SubmissionStatus.SUBMITTED, changed.statuses[assignment.submissionTarget]?.status)
+
+        val visible = mutableListOf<SceleUpdate.DeadlineReminder>()
+        scanner.scan("test-token", 42, batch.copy(cached = first.statuses), windows, hideSubmitted = { false }) {
+            visible.add(it)
+        }
+        assertTrue(visible.single().submitted)
+        assertTrue(!visible.single().confirmedPending)
+
         now = due.minus(Duration.ofMinutes(10))
         submitted = false
         val final = scanner.scan("test-token", 42, batch.copy(cached = first.statuses), windows) { notices.add(it) }

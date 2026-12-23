@@ -28,4 +28,18 @@ class AgendaTest {
 
         assertEquals(listOf(AgendaEvent("Discussion", course.id, opens, "forum", opens = true)), events)
     }
+
+    @Test
+    fun showingSubmittedWorkKeepsItsStatusOnBothDueAndOpeningEvents() {
+        val course = Course(12, "Course", "COU")
+        val opens = Instant.parse("2026-12-22T07:00:00Z")
+        val assignment = Assignment(8, 18, "Practice", course, opens.plusSeconds(3600), null, "", emptyList(), opensAt = opens)
+        val deadlines = courseDeadlines(listOf(course), listOf(assignment), emptyList(), emptyMap())
+        val checks = mapOf(assignment.submissionTarget to SubmissionCheck(SubmissionStatus.SUBMITTED, opens))
+
+        assertEquals(emptyList<AgendaEvent>(), agendaEvents(listOf(course), deadlines, listOf(assignment), emptyList(), emptyMap(), checks))
+        val shown = agendaEvents(listOf(course), deadlines, listOf(assignment), emptyList(), emptyMap(), checks, hideSubmitted = false)
+        assertEquals(listOf(true, true), shown.map(AgendaEvent::submitted))
+        assertEquals(listOf(true, false), shown.map(AgendaEvent::opens))
+    }
 }
