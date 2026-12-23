@@ -18,11 +18,13 @@ internal data class InboxMessage(
     val title: String, val body: String, val destination: UpdateDestination, val grade: InboxGrade? = null,
 )
 
-internal data class InboxGrade(val kind: GradeChange, val score: String?, val previousScore: String?)
+internal data class InboxGrade(val kind: GradeChange, val score: String?, val previousScore: String?) {
+    fun visibleScore(showScores: Boolean): String? = score.takeIf { showScores && kind != GradeChange.HIDDEN }
+}
 
-internal fun SceleUpdate.GradeChanged.inboxGrade(showScores: Boolean): InboxGrade {
-    val visibleScore = score.takeIf { showScores && kind != GradeChange.HIDDEN }
-    return InboxGrade(kind, visibleScore, previousScore.takeIf { visibleScore != null })
+internal fun SceleUpdate.GradeChanged.inboxGrade(): InboxGrade {
+    val publishedScore = score.takeUnless { kind == GradeChange.HIDDEN }
+    return InboxGrade(kind, publishedScore, previousScore.takeIf { publishedScore != null })
 }
 
 internal enum class InboxCategory { Deadlines, Reminders, Grades }

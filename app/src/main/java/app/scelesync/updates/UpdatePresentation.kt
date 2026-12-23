@@ -58,11 +58,11 @@ internal fun SceleUpdate.presentation(context: Context, showGradeValues: Boolean
             val heading = context.getString(
                 if (deadline != null) R.string.grade_and_deadline_updated else kind.titleResource,
             )
-            val grade = inboxGrade(showGradeValues)
+            val grade = inboxGrade()
             val summary = if (kind == GradeChange.HIDDEN) R.string.notification_grade_hidden else R.string.notification_grade
             val sentence = context.getString(summary, activity, course(courseTitle))
             val times = deadline?.deadlineTimes(context, ::date).orEmpty()
-            val scoreLine = grade.score?.let { score ->
+            val scoreLine = grade.visibleScore(showGradeValues)?.let { score ->
                 val previous = grade.previousScore
                 if (previous == null) context.getString(R.string.inbox_grade_score, score)
                 else context.getString(R.string.inbox_grade_comparison, previous, score)

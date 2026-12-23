@@ -70,14 +70,21 @@ class InboxCategoryTest {
     }
 
     @Test
-    fun retainsGradeScoresOnlyForEnabledPublishedUpdates() {
+    fun retainsPublishedScoresWhileVisibilityFollowsTheCurrentSetting() {
         val update = SceleUpdate.GradeChanged(
             3, 42, "Quiz", "90", "Course", GradeChange.CHANGED, previousScore = "82",
         )
 
-        assertEquals(InboxGrade(GradeChange.CHANGED, "90", "82"), update.inboxGrade(showScores = true))
-        assertEquals(InboxGrade(GradeChange.CHANGED, null, null), update.inboxGrade(showScores = false))
-        assertEquals(InboxGrade(GradeChange.HIDDEN, null, null), update.copy(kind = GradeChange.HIDDEN).inboxGrade(showScores = true))
+        val grade = update.inboxGrade()
+        val entry = InboxEntry("1", Instant.EPOCH, InboxMessage("Updated", "Quiz", UpdateDestination(null, 3), grade))
+        val restored = entry.toJson().inboxEntry().message.grade
+
+        assertEquals(InboxGrade(GradeChange.CHANGED, "90", "82"), restored)
+        assertNull(restored?.visibleScore(false))
+        assertEquals("90", restored?.visibleScore(true))
+        assertEquals("82", restored?.previousScore)
+        assertNull(restored?.visibleScore(false))
+        assertEquals(InboxGrade(GradeChange.HIDDEN, null, null), update.copy(kind = GradeChange.HIDDEN).inboxGrade())
     }
 
     @Test

@@ -99,7 +99,7 @@ internal class UpdateNotifications(private val context: Context) {
             .setStyle(Notification.BigTextStyle().bigText(message))
             .addExtras(Bundle().apply {
                 putLong(EXTRA_NOTIFICATION_COURSE, update.courseId)
-                putString(EXTRA_GRADE_SCORE, entry.grade?.score)
+                putString(EXTRA_GRADE_SCORE, entry.grade?.visibleScore(showGradeValues))
                 if (update is SceleUpdate.GradeChanged) {
                     putBoolean(EXTRA_GRADE_ITEM, true)
                     putBoolean(EXTRA_GRADE_HIDDEN, update.kind == GradeChange.HIDDEN)

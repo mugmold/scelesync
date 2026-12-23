@@ -146,7 +146,7 @@ internal fun NotificationInboxScreen(
                         }
                         Text(entry.message.body, style = MaterialTheme.typography.bodyMedium)
                         val grade = entry.message.grade
-                        val score = grade?.score.takeIf { showGradeValues }
+                        val score = grade?.visibleScore(showGradeValues)
                         if (score != null) {
                             val previous = grade?.previousScore
                             Text(
