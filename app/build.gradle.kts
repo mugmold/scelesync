@@ -4,6 +4,7 @@ plugins {
 }
 
 val releaseBuildNumber = providers.gradleProperty("releaseBuildNumber").map(String::toInt)
+val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.0.0")
 
 android {
     namespace = "app.scelesync"
@@ -14,7 +15,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = releaseBuildNumber.getOrElse(1)
-        versionName = releaseBuildNumber.map { "0.1.0-build.$it" }.getOrElse("0.1.0")
+        versionName = releaseVersion.get()
     }
 
     buildFeatures {
